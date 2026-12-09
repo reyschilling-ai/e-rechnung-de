@@ -1,7 +1,8 @@
 import { berechnen, pflichtangaben, euro, dez, datumDe, faelligAm, centText, EINHEITEN, emailGueltig, ibanGueltig } from './modell.js';
 import { erzeugen, einlesen } from './cii.js';
 import * as db from './speicher.js';
-import { eintragBerechnen, kettePruefen, nummernluecken, sha256 } from './protokoll.js';
+import { eintragBerechnen, kettePruefen, nummernluecken, sha256, eintraegeDesBereichs } from './protokoll.js';
+import { eRechnungLesen, pdfXmlFinden, originalPfad } from './eingang.js';
 import { archivErstellen, archivPruefen } from './archiv.js';
 
 // ---------------- Hilfen ----------------
@@ -45,22 +46,29 @@ function formSetzen(form, werte) {
 }
 
 // ---------------- Zustand ----------------
-const zustand = { profil: {}, kunden: [], rechnungen: [] };
+const zustand = { profil: {}, kunden: [], rechnungen: [], eingaenge: [], bereiche: [], bereich: 'standard' };
+
+// Einstellungen je Geschäftsbereich: der erste Bereich nutzt die Schlüssel älterer Versionen
+const schl = (name, bereich = zustand.bereich) => (bereich === 'standard' ? name : `${name}:${bereich}`);
+const imBereich = (o, bereich = zustand.bereich) => (o.bereich || 'standard') === bereich;
+const bereichName = (id = zustand.bereich) => zustand.bereiche.find((b) => b.id === id)?.name || 'Hauptbereich';
+const mehrereBereiche = () => zustand.bereiche.length > 1;
+const bereichSlug = () => (zustand.bereich === 'standard' ? '' : `${zustand.bereich}_`);
 const STANDARD_PROFIL = { land: 'DE', steuerfall: 'regulaer', steuersatz: '19', zielTage: '14', naechsteNummer: '1', stellen: '3', praefix: `${new Date().getFullYear()}-` };
 
 // Protokoll: Einträge strikt nacheinander anhängen
 let protokollKette = Promise.resolve();
-function protokollieren(aktion, daten) {
+function protokollieren(aktion, daten, bereich = zustand.bereich) {
   protokollKette = protokollKette.then(async () => {
-    const alle = await db.alle('protokoll');
+    const alle = eintraegeDesBereichs(await db.alle('protokoll'), bereich);
     const letzter = alle.reduce((m, e) => (!m || e.nr > m.nr ? e : m), null);
-    await db.speichere('protokoll', await eintragBerechnen(letzter, aktion, daten));
+    await db.speichere('protokoll', await eintragBerechnen(letzter, aktion, daten, undefined, bereich));
   });
   return protokollKette;
 }
 
 async function protokollStarten() {
-  if ((await db.alle('protokoll')).length) return;
+  if (eintraegeDesBereichs(await db.alle('protokoll'), zustand.bereich).length) return;
   const vorhandene = [];
   for (const r of zustand.rechnungen) {
     if (!r.sha256Pdf && r.pdf) r.sha256Pdf = await sha256(new Uint8Array(r.pdf));
@@ -68,14 +76,18 @@ async function protokollStarten() {
     await db.speichere('rechnungen', r);
     vorhandene.push({ nummer: r.nummer, sha256Pdf: r.sha256Pdf, sha256Xml: r.sha256Xml || null });
   }
-  await protokollieren('Protokoll begonnen', { vorhandeneRechnungen: vorhandene });
+  await protokollieren('Protokoll begonnen', { vorhandeneRechnungen: vorhandene, ...(mehrereBereiche() ? { bereich: bereichName() } : {}) });
   for (const v of vorhandene) await protokollieren('Rechnung erstellt', { ...v, nachgetragen: true });
 }
 
 async function laden() {
-  zustand.profil = { ...STANDARD_PROFIL, ...(await db.einstellung('profil', {})) };
+  zustand.bereiche = (await db.einstellung('bereiche')) || [{ id: 'standard', name: 'Hauptbereich' }];
+  const aktiv = await db.einstellung('aktiverBereich', 'standard');
+  zustand.bereich = zustand.bereiche.some((b) => b.id === aktiv) ? aktiv : 'standard';
+  zustand.profil = { ...STANDARD_PROFIL, ...(await db.einstellung(schl('profil'), {})) };
   zustand.kunden = (await db.alle('kunden')).sort((a, b) => a.name.localeCompare(b.name, 'de'));
-  zustand.rechnungen = (await db.alle('rechnungen')).sort((a, b) => (b.datum + b.nummer).localeCompare(a.datum + a.nummer));
+  zustand.rechnungen = (await db.alle('rechnungen')).filter((r) => imBereich(r)).sort((a, b) => (b.datum + b.nummer).localeCompare(a.datum + a.nummer));
+  zustand.eingaenge = (await db.alle('eingang')).filter((e) => imBereich(e)).sort((a, b) => b.belegnummer.localeCompare(a.belegnummer));
 }
 
 // ---------------- Tabs ----------------
@@ -84,6 +96,8 @@ function zeigeTab(name) {
   for (const s of $$('.tab')) s.hidden = s.id !== `tab-${name}`;
   if (name === 'liste') zeichneListe();
   if (name === 'kunden') zeichneKunden();
+  if (name === 'eingang') zeichneEingang();
+  if (name === 'archiv') zeichneArchiv();
   history.replaceState(null, '', `#${name}`);
 }
 
@@ -197,7 +211,7 @@ function aktualisiere() {
 
 async function entwurfSpeichern() {
   const w = formWerte(formR);
-  await db.setzeEinstellung('entwurf', { ...w, positionen: positionenLesen(), format: formatGewaehlt(), kundeId: $('#kunde-auswahl').value });
+  await db.setzeEinstellung(schl('entwurf'), { ...w, positionen: positionenLesen(), format: formatGewaehlt(), kundeId: $('#kunde-auswahl').value });
 }
 
 function formularFuellen(e = {}) {
@@ -238,13 +252,17 @@ function kundeInFormular(k) {
 
 // ---------------- Prüfen und Erzeugen ----------------
 let bibliotheken = null;
+const skripte = new Map();
+function skript(src) {
+  if (!skripte.has(src)) skripte.set(src, new Promise((res, rej) => {
+    const s = Object.assign(document.createElement('script'), { src, onload: res, onerror: () => rej(new Error(`${src} nicht ladbar`)) });
+    document.head.append(s);
+  }));
+  return skripte.get(src);
+}
 async function libs() {
   if (bibliotheken) return bibliotheken;
   $('#status-laden').textContent = 'Lade Prüfregeln und PDF-Werkzeuge …';
-  const skript = (src) => new Promise((res, rej) => {
-    const s = Object.assign(document.createElement('script'), { src, onload: res, onerror: () => rej(new Error(`${src} nicht ladbar`)) });
-    document.head.append(s);
-  });
   const bytes = async (u) => new Uint8Array(await (await fetch(u)).arrayBuffer());
   const [{ Pruefer }, regeln] = await Promise.all([import('./pruefung.js'), fetch('regeln/regeln.json').then((r) => r.json()), skript('vendor/pdf-lib.min.js'), skript('vendor/fontkit.umd.min.js')]);
   const [normal, fett, icc, { pdfErzeugen }] = await Promise.all([bytes('assets/LiberationSans-Regular.ttf'), bytes('assets/LiberationSans-Bold.ttf'), bytes('assets/sRGB.icc'), import('./pdf.js')]);
@@ -316,7 +334,7 @@ async function rechnungAblegen({ r, xml, L, kundeId, steuerfall }) {
   const pdf = await L.pdfErzeugen(L.pdf, r, { xml, logo, schriften: L.schriften, icc: L.icc });
   const b = berechnen(r);
   const eintrag = {
-    id: db.neueId(), nummer: r.nummer, typ: r.typ === 'storno' ? 'storno' : 'rechnung', bezug: r.bezug || null,
+    id: db.neueId(), bereich: zustand.bereich, nummer: r.nummer, typ: r.typ === 'storno' ? 'storno' : 'rechnung', bezug: r.bezug || null,
     datum: r.datum, faelligAm: faelligAm(r), kundeId, kunde: r.kaeufer.name,
     netto: centText(b.netto), steuer: centText(b.steuer), brutto: centText(b.brutto), format: xml ? 'zugferd' : 'pdf',
     daten: { ...r, _steuerfall: undefined }, steuerfall, xml, pdf, zahlungen: [], erstellt: new Date().toISOString(),
@@ -329,7 +347,7 @@ async function rechnungAblegen({ r, xml, L, kundeId, steuerfall }) {
   });
   if (r.nummer === nummerVorschlag()) {
     zustand.profil.naechsteNummer = String(Number(zustand.profil.naechsteNummer || 1) + 1);
-    await db.setzeEinstellung('profil', zustand.profil);
+    await db.setzeEinstellung(schl('profil'), zustand.profil);
   }
   herunterladen(new Blob([pdf], { type: 'application/pdf' }), dateiname(r.nummer, 'pdf'));
   return eintrag;
@@ -357,7 +375,7 @@ async function erstellen() {
     const meldungAlt = $('#pruefliste').innerHTML;
     formularFuellen({ steuerfall: r._steuerfall, format: xml ? 'zugferd' : 'pdf' });
     $('#pruefliste').innerHTML = meldungAlt;
-    await db.setzeEinstellung('entwurf', null);
+    await db.setzeEinstellung(schl('entwurf'), null);
   } catch (e) {
     console.error(e);
     zeigePruefung(`<strong>Das hat nicht geklappt:</strong> ${esc(e.message)}`, 'schlecht');
@@ -379,7 +397,7 @@ async function xmlImportieren(datei) {
     const profilLeer = !zustand.profil.name;
     if (e.verkaeufer?.name && (profilLeer || confirm(`Absenderdaten aus der Datei übernehmen?\n\n${e.verkaeufer.name}\n\n„Abbrechen“ behält Ihre gespeicherten Daten.`))) {
       Object.assign(zustand.profil, Object.fromEntries(Object.entries({ ...e.verkaeufer, iban: e.iban, bic: e.bic, kontoinhaber: e.kontoinhaber }).filter(([, v]) => v)));
-      await db.setzeEinstellung('profil', zustand.profil);
+      await db.setzeEinstellung(schl('profil'), zustand.profil);
       profilFuellen();
     }
     const fall = e.positionen[0]?.steuerfall || zustand.profil.steuerfall;
@@ -523,8 +541,8 @@ const monatName = (m) => `${MONATE[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`
 const monatsEnde = (m) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
 
 async function archivStatus() {
-  const archiviert = (await db.einstellung('archiviert', {})) || {};
-  const monate = [...new Set(zustand.rechnungen.map((r) => r.datum.slice(0, 7)))].sort().reverse();
+  const archiviert = (await db.einstellung(schl('archiviert'), {})) || {};
+  const monate = [...new Set([...zustand.rechnungen.map((r) => r.datum.slice(0, 7)), ...zustand.eingaenge.map((e) => e.eingangsdatum.slice(0, 7))])].sort().reverse();
   const aktuell = heute().slice(0, 7);
   const offen = monate.filter((m) => m < aktuell && !archiviert[m]);
   return { archiviert, monate, offen };
@@ -535,33 +553,43 @@ async function zeichneArchiv() {
   const sel = $('#archiv-monat');
   const alt = sel.value;
   sel.innerHTML = monate.length ? monate.map((m) => `<option value="${m}">${monatName(m)}${archiviert[m] ? ' · gesichert ' + datumDe(archiviert[m].datum.slice(0, 10)) : ''}</option>`).join('')
-    : '<option value="">noch keine Rechnungen</option>';
+    : '<option value="">noch keine Belege</option>';
+  const jahre = [...new Set([heute().slice(0, 4), ...monate.map((m) => m.slice(0, 4))])].sort().reverse();
+  const selJ = $('#archiv-jahr'), altJ = selJ.value;
+  selJ.innerHTML = jahre.map((j) => `<option>${j}</option>`).join('');
+  if (jahre.includes(altJ)) selJ.value = altJ;
   if (monate.includes(alt)) sel.value = alt; else if (offen.length) sel.value = offen.at(-1);
   $('#archiv-offen').textContent = offen.length ? `Noch nicht gesichert: ${offen.slice().reverse().map(monatName).join(', ')}` : (monate.length ? 'Alle abgeschlossenen Monate sind gesichert.' : '');
-  const kette = await kettePruefen(await db.alle('protokoll'));
+  const kette = await kettePruefen(await protokollDesBereichs());
   const luecken = nummernluecken(zustand.rechnungen.map((r) => r.nummer));
   $('#kette-status').textContent = `Protokoll: ${kette.anzahl} Einträge, ${kette.ok ? 'Prüfsummenkette intakt' : 'Prüfsummenkette FEHLERHAFT'}` +
     (luecken.length ? ` · Lücken in den Rechnungsnummern: ${luecken.slice(0, 5).join(', ')}${luecken.length > 5 ? ' …' : ''}` : '');
 }
 
+async function protokollDesBereichs() {
+  return eintraegeDesBereichs(await db.alle('protokoll'), zustand.bereich);
+}
+
 async function archivHerunterladen({ von, bis, titel, datei, monat }) {
   const rechnungen = zustand.rechnungen.filter((r) => r.datum >= von && r.datum <= bis);
-  if (!rechnungen.length) { meldung('In diesem Zeitraum gibt es keine Rechnungen.'); return; }
-  const a = await archivErstellen({ rechnungen, protokoll: await db.alle('protokoll'), profil: zustand.profil, von, bis, titel });
+  const eingaenge = zustand.eingaenge.filter((e) => e.eingangsdatum >= von && e.eingangsdatum <= bis);
+  if (!rechnungen.length && !eingaenge.length) { meldung('In diesem Zeitraum gibt es keine Belege.'); return; }
+  const a = await archivErstellen({ rechnungen, eingaenge, protokoll: await protokollDesBereichs(), profil: zustand.profil,
+    bereich: mehrereBereiche() ? bereichName() : '', von, bis, titel: mehrereBereiche() ? `${titel} · ${bereichName()}` : titel });
   herunterladen(new Blob([a.zip], { type: 'application/zip' }), datei);
-  await protokollieren(monat ? 'Archivpaket erstellt' : 'Export für Betriebsprüfung erstellt', { von, bis, datei, rechnungen: rechnungen.length, sha256: a.sha256 });
+  await protokollieren(monat ? 'Archivpaket erstellt' : 'Export für Betriebsprüfung erstellt', { von, bis, datei, rechnungen: rechnungen.length, eingaenge: eingaenge.length, sha256: a.sha256 });
   if (monat) {
-    const archiviert = (await db.einstellung('archiviert', {})) || {};
+    const archiviert = (await db.einstellung(schl('archiviert'), {})) || {};
     archiviert[monat] = { datum: new Date().toISOString(), sha256: a.sha256, datei };
-    await db.setzeEinstellung('archiviert', archiviert);
+    await db.setzeEinstellung(schl('archiviert'), archiviert);
   }
   await zeichneArchiv();
   await letzteSicherungAnzeigen();
-  $('#archiv-ergebnis').innerHTML = `<div class="kasten gut"><strong>${esc(datei)}</strong> heruntergeladen (${rechnungen.length} Belege). Legen Sie die Datei unverändert in Ihr Archiv.<br><span class="klein">SHA-256 des Pakets: <code>${a.sha256}</code></span></div>`;
+  $('#archiv-ergebnis').innerHTML = `<div class="kasten gut"><strong>${esc(datei)}</strong> heruntergeladen (${rechnungen.length} Ausgangs- und ${eingaenge.length} Eingangsbelege). Legen Sie die Datei unverändert in Ihr Archiv.<br><span class="klein">SHA-256 des Pakets: <code>${a.sha256}</code></span></div>`;
 }
 
 async function protokollZeigen() {
-  const eintraege = (await db.alle('protokoll')).sort((a, b) => b.nr - a.nr);
+  const eintraege = (await protokollDesBereichs()).sort((a, b) => b.nr - a.nr);
   const kette = await kettePruefen(eintraege);
   const luecken = nummernluecken(zustand.rechnungen.map((r) => r.nummer));
   const kurz = (d) => esc(Object.entries(d || {}).filter(([k]) => !/^sha256|vorhandene/.test(k)).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · '));
@@ -577,7 +605,7 @@ async function protokollZeigen() {
 async function archivDateiPruefen(datei) {
   const e = await archivPruefen(new Uint8Array(await datei.arrayBuffer()));
   $('#archiv-ergebnis').innerHTML = `<div class="kasten ${e.ok ? 'gut' : 'schlecht'}"><strong>${esc(datei.name)}: ${e.ok ? 'unverändert' : 'Abweichungen gefunden'}</strong>
-    <ul>${e.meldungen.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>${e.ok ? `<span class="klein">${e.rechnungen} Rechnungen, ${e.protokollEintraege} Protokolleinträge geprüft.</span>` : ''}</div>`;
+    <ul>${e.meldungen.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>${e.ok ? `<span class="klein">${e.rechnungen} Ausgangsrechnungen, ${e.eingaenge} Eingangsbelege, ${e.protokollEintraege} Protokolleinträge geprüft.</span>` : ''}</div>`;
 }
 
 // ---------------- Kunden ----------------
@@ -627,7 +655,7 @@ async function profilUebernehmen() {
   if (formP.iban.hasAttribute('aria-invalid')) formP.iban.setAttribute('aria-invalid', 'true');
   if (formP.email.hasAttribute('aria-invalid')) formP.email.setAttribute('aria-invalid', 'true');
   zustand.profil = { ...zustand.profil, ...w, iban: w.iban.replace(/\s/g, '').toUpperCase() };
-  await db.setzeEinstellung('profil', zustand.profil);
+  await db.setzeEinstellung(schl('profil'), zustand.profil);
   if (!formR.nummer.value || formR.nummer.value === formR.nummer.dataset.vorschlag) {
     formR.nummer.value = nummerVorschlag();
     formR.nummer.dataset.vorschlag = formR.nummer.value;
@@ -657,11 +685,326 @@ async function letzteSicherungAnzeigen() {
   const { offen } = await archivStatus();
   if (offen.length) {
     banner.hidden = false;
-    banner.innerHTML = `Das Archivpaket für ${offen.slice().reverse().map(monatName).join(', ')} fehlt noch in Ihrem Archiv. <a href="#liste" data-tab-link="liste">Jetzt herunterladen</a>`;
-  } else if (zustand.rechnungen.length && tage > 30) {
+    banner.innerHTML = `Das Archivpaket${mehrereBereiche() ? ` (${esc(bereichName())})` : ''} für ${offen.slice().reverse().map(monatName).join(', ')} fehlt noch in Ihrem Archiv. <a href="#archiv" data-tab-link="archiv">Jetzt herunterladen</a>`;
+  } else if ((zustand.rechnungen.length || zustand.eingaenge.length) && tage > 30) {
     banner.hidden = false;
-    banner.innerHTML = `Ihre Arbeitsdaten (Kunden, Einstellungen, Rechnungsliste) liegen nur in diesem Browser${d ? ` und wurden seit ${Math.floor(tage)} Tagen nicht gesichert` : '. Eine Komplettsicherung gibt es noch nicht'}. <a href="#profil" data-tab-link="profil">Jetzt sichern</a>`;
+    banner.innerHTML = `Ihre Arbeitsdaten (Kunden, Einstellungen, Rechnungen und Eingangsbelege) liegen nur in diesem Browser${d ? ` und wurden seit ${Math.floor(tage)} Tagen nicht gesichert` : '. Eine Komplettsicherung gibt es noch nicht'}. <a href="#profil" data-tab-link="profil">Jetzt sichern</a>`;
   } else banner.hidden = true;
+}
+
+// ---------------- Eingangsrechnungen ----------------
+const formE = $('#form-eingang');
+const zuCent = (s) => { const d = dez(s); return typeof d === 'bigint' ? d / 100n : null; };
+const betragFeld = (t) => (t ? String(t).replace('.', ',') : '');
+const DATEITYP = { xml: 'application/xml', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg' };
+const endung = (name) => (/\.([a-z0-9]+)$/i.exec(name || '')?.[1] || '').toLowerCase();
+
+function eingangStatus(e) {
+  if (e.ungueltig) return { key: 'ungueltig', text: 'ungültig' };
+  if (e.bezahltAm) return { key: 'bezahlt', text: `bezahlt ${datumDe(e.bezahltAm)}` };
+  if (e.faelligAm && e.faelligAm < heute()) return { key: 'ueberfaellig', text: 'überfällig' };
+  return { key: 'offen', text: 'offen' };
+}
+
+function naechsteBelegnummer(eingangsdatum) {
+  const jahr = (eingangsdatum || heute()).slice(0, 4);
+  const praefix = `E-${jahr}-`;
+  const hoechste = zustand.eingaenge.filter((e) => e.belegnummer.startsWith(praefix)).reduce((m, e) => Math.max(m, Number(e.belegnummer.slice(praefix.length)) || 0), 0);
+  return `${praefix}${String(hoechste + 1).padStart(4, '0')}`;
+}
+
+function zeichneEingang() {
+  const jahre = [...new Set(zustand.eingaenge.map((e) => e.eingangsdatum.slice(0, 4)))].sort().reverse();
+  const selJ = $('#eingang-jahr'), alt = selJ.value;
+  selJ.innerHTML = '<option value="">alle Jahre</option>' + jahre.map((j) => `<option>${j}</option>`).join('');
+  selJ.value = jahre.includes(alt) ? alt : (jahre[0] || '');
+  const jahr = selJ.value, st = $('#eingang-status').value;
+  const liste = zustand.eingaenge.filter((e) => (!jahr || e.eingangsdatum.startsWith(jahr)) && (!st || eingangStatus(e).key === st));
+
+  let offen = 0n, ueber = 0n, netto = 0n, vorsteuer = 0n;
+  for (const e of zustand.eingaenge) {
+    const s = eingangStatus(e), vz = e.typ === 'gutschrift' ? -1n : 1n;
+    if (s.key === 'offen' || s.key === 'ueberfaellig') { offen += vz * cent(e.brutto); if (s.key === 'ueberfaellig') ueber += vz * cent(e.brutto); }
+    if (!e.ungueltig && (!jahr || e.eingangsdatum.startsWith(jahr))) { netto += vz * cent(e.netto || '0'); vorsteuer += vz * cent(e.steuer || '0'); }
+  }
+  $('#eingang-kennzahlen').innerHTML = [
+    ['Zu zahlen (alle Jahre)', euro(offen)], ['davon überfällig', euro(ueber)],
+    [`Netto ${jahr || 'gesamt'}`, euro(netto)], [`Ausgewiesene USt. ${jahr || 'gesamt'}`, euro(vorsteuer)],
+  ].map(([l, w]) => `<div class="kennzahl"><span>${l}</span><strong>${w}</strong></div>`).join('');
+  $('#kategorien').innerHTML = [...new Set(zustand.eingaenge.map((e) => e.kategorie).filter(Boolean))].sort().map((k) => `<option value="${esc(k)}">`).join('');
+
+  $('#eingang-leer').hidden = zustand.eingaenge.length > 0;
+  $('#tabelle-eingang').innerHTML = liste.length ? '<thead><tr><th>Beleg</th><th>Eingang</th><th>Lieferant</th><th>Rechnung</th><th class="zahl">Betrag</th><th>Fällig</th><th>Status</th><th></th></tr></thead><tbody>' +
+    liste.map((e) => {
+      const s = eingangStatus(e);
+      return `<tr data-id="${esc(e.id)}">
+        <td><strong>${esc(e.belegnummer)}</strong><br><span class="marke-format">${esc(e.format)}</span></td>
+        <td>${datumDe(e.eingangsdatum)}</td>
+        <td>${esc(e.lieferant)}${e.kategorie ? `<br><span class="klein">${esc(e.kategorie)}</span>` : ''}</td>
+        <td>${esc(e.nummer || '–')}<br><span class="klein">${datumDe(e.datum)}</span></td>
+        <td class="zahl">${e.typ === 'gutschrift' ? '−' : ''}${euro(cent(e.brutto), e.waehrung || 'EUR')}</td>
+        <td>${datumDe(e.faelligAm) || '–'}</td><td><span class="marke-status ${s.key}">${esc(s.text)}</span></td>
+        <td class="aktionen">
+          <button class="knopf-klein" data-aktion="ansehen">Ansehen</button>
+          <button class="knopf-klein" data-aktion="original" title="Originaldatei herunterladen">Original</button>
+          ${s.key === 'offen' || s.key === 'ueberfaellig' ? '<button class="knopf-klein" data-aktion="bezahlt">Bezahlt</button>' : ''}
+          ${!e.ungueltig ? '<button class="knopf-klein" data-aktion="korrigieren" title="Angaben korrigieren (wird protokolliert)">Korrigieren</button>' : ''}
+          ${!e.ungueltig ? '<button class="knopf-klein gefahr" data-aktion="ungueltig" title="Als ungültig markieren, z. B. doppelt erfasst">Ungültig</button>' : ''}
+        </td></tr>`;
+    }).join('') + '</tbody>' : '';
+}
+
+// Datei lesen und auswerten: Prüfsumme, Format, ausgelesene Angaben
+async function eingangAuswerten(datei) {
+  const bytes = new Uint8Array(await datei.arrayBuffer());
+  const hash = await sha256(bytes);
+  const ext = endung(datei.name);
+  const ergebnis = { bytes, sha256: hash, dateiname: datei.name, mime: datei.type || DATEITYP[ext] || 'application/octet-stream', format: 'Datei', erkannt: null, warnung: '' };
+  const istPdf = ext === 'pdf' || bytes.subarray(0, 5).every((b, i) => b === '%PDF-'.charCodeAt(i));
+  if (ext === 'xml' || (!istPdf && /^\s*<\?xml|^\s*</.test(new TextDecoder().decode(bytes.subarray(0, 200))))) {
+    try {
+      ergebnis.erkannt = eRechnungLesen(new TextDecoder().decode(bytes));
+      ergebnis.format = ergebnis.erkannt.format;
+    } catch (e) { ergebnis.format = 'XML'; ergebnis.warnung = e.message; }
+  } else if (istPdf) {
+    ergebnis.format = 'PDF';
+    try {
+      await skript('vendor/pdf-lib.min.js');
+      const anhang = await pdfXmlFinden(bytes, window.PDFLib);
+      if (anhang) {
+        try {
+          ergebnis.erkannt = eRechnungLesen(anhang.xml);
+          ergebnis.format = `ZUGFeRD/Factur-X (${ergebnis.erkannt.format.replace('XRechnung ', '').replace(/[()]/g, '')})`;
+        } catch (e) { ergebnis.warnung = `Die PDF enthält ${anhang.name}, das sich nicht als Rechnung lesen lässt: ${e.message}`; }
+      }
+    } catch (e) { ergebnis.warnung = `PDF konnte nicht untersucht werden: ${e.message}`; }
+  } else if (['png', 'jpg', 'jpeg'].includes(ext)) ergebnis.format = 'Bild';
+  return ergebnis;
+}
+
+// Dialog öffnen; liefert die eingegebenen Werte oder null
+function eingangDialog({ titel, info, format, werte, korrektur = false, pruefung = '' }) {
+  const d = $('#dialog-eingang');
+  formE.reset();
+  $('#eingang-titel').textContent = titel;
+  $('#eingang-info').innerHTML = info;
+  $('#eingang-format').textContent = format || '';
+  $('#eingang-pruefung').innerHTML = pruefung;
+  $('#eingang-grund-feld').hidden = !korrektur;
+  $('#eingang-speichern').textContent = korrektur ? 'Korrektur speichern' : 'Erfassen und festschreiben';
+  formSetzen(formE, werte);
+  d.returnValue = '';
+  d.showModal();
+  return new Promise((resolve) => {
+    d.onclose = () => resolve(d.returnValue === 'ok' ? formWerte(formE) : null);
+  });
+}
+
+function eingangWerteLesen(w) {
+  const fehler = [];
+  const b = {};
+  for (const f of ['netto', 'steuer', 'brutto']) {
+    if (!w[f]) { b[f] = ''; continue; }
+    const c = zuCent(w[f]);
+    if (c === null || c < 0n) fehler.push(`${f === 'steuer' ? 'Umsatzsteuer' : f[0].toUpperCase() + f.slice(1)}: bitte einen Betrag wie 119,00 angeben`);
+    else b[f] = centText(c);
+  }
+  if (!w.lieferant) fehler.push('Lieferant fehlt');
+  if (!w.eingangsdatum) fehler.push('Eingangsdatum fehlt');
+  if (!b.brutto) fehler.push('Bruttobetrag fehlt');
+  if (b.netto && b.brutto && !b.steuer) b.steuer = centText(cent(b.brutto) - cent(b.netto));
+  if (b.brutto && !b.netto && !b.steuer) { b.netto = b.brutto; b.steuer = '0.00'; }
+  if (b.netto && b.steuer && b.brutto && cent(b.netto) + cent(b.steuer) !== cent(b.brutto)) fehler.push('Netto und Umsatzsteuer ergeben nicht den Bruttobetrag');
+  return { fehler, werte: { ...w, ...b, waehrung: (w.waehrung || 'EUR').toUpperCase(), lieferantUstId: (w.lieferantUstId || '').replace(/\s/g, '').toUpperCase() } };
+}
+
+const EINGANG_FELDER = ['eingangsdatum', 'typ', 'kategorie', 'lieferant', 'lieferantUstId', 'nummer', 'datum', 'faelligAm', 'netto', 'steuer', 'brutto', 'waehrung', 'bezahltAm', 'notiz'];
+
+async function eingangErfassen(datei, nr, gesamt) {
+  const a = await eingangAuswerten(datei);
+  const alleEingaenge = await db.alle('eingang');
+  const doppelt = alleEingaenge.find((e) => e.sha256 === a.sha256);
+  if (doppelt) {
+    meldung(`${datei.name} ist schon als ${doppelt.belegnummer}${doppelt.bereich && doppelt.bereich !== zustand.bereich ? ` (${bereichName(doppelt.bereich)})` : ''} erfasst und wurde übersprungen.`, 6000);
+    return;
+  }
+  const k = a.erkannt;
+  const vorschlag = {
+    eingangsdatum: heute(), typ: k?.typ || 'rechnung', kategorie: '', waehrung: k?.waehrung || 'EUR',
+    lieferant: k?.lieferant.name || '', lieferantUstId: k?.lieferant.ustId || '', nummer: k?.nummer || '', datum: k?.datum || '',
+    faelligAm: k?.faelligAm || '', netto: betragFeld(k?.netto), steuer: betragFeld(k?.steuer), brutto: betragFeld(k?.brutto), bezahltAm: '', notiz: '',
+  };
+  // Kategorie vom letzten Beleg desselben Lieferanten übernehmen
+  const frueher = zustand.eingaenge.find((e) => e.lieferant && e.lieferant === vorschlag.lieferant);
+  if (frueher) vorschlag.kategorie = frueher.kategorie || '';
+  let hinweis = k ? `<div class="kasten gut">Rechnungsdaten aus der ${esc(a.format)} ausgelesen. Bitte kurz prüfen.</div>` : '';
+  if (k && profilPasstNicht(k)) hinweis += `<div class="kasten warn">Als Rechnungsempfänger ist „${esc(k.empfaenger.name)}“ angegeben, nicht ${esc(zustand.profil.name)}. Gehört der Beleg in diesen Geschäftsbereich?</div>`;
+  if (a.warnung) hinweis += `<div class="kasten warn">${esc(a.warnung)}</div>`;
+  let werte = vorschlag;
+  for (;;) {
+    const w = await eingangDialog({
+      titel: `Eingangsrechnung erfassen${gesamt > 1 ? ` (${nr} von ${gesamt})` : ''}`,
+      info: `${esc(datei.name)} · ${Math.ceil(a.bytes.length / 1024)} KB${mehrereBereiche() ? ` · Bereich: <strong>${esc(bereichName())}</strong>` : ''}`,
+      format: a.format, werte, pruefung: hinweis,
+    });
+    if (!w) return;
+    const { fehler, werte: v } = eingangWerteLesen(w);
+    if (fehler.length) { werte = w; hinweis = `<div class="kasten schlecht"><strong>Bitte ergänzen:</strong><ul>${fehler.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></div>`; continue; }
+    const eintrag = {
+      id: db.neueId(), bereich: zustand.bereich, belegnummer: naechsteBelegnummer(v.eingangsdatum),
+      ...Object.fromEntries(EINGANG_FELDER.map((f) => [f, v[f] || ''])),
+      format: a.format, dateiname: a.dateiname, mime: a.mime, datei: a.bytes, sha256: a.sha256,
+      erkannt: k, erfasst: new Date().toISOString(), festgeschrieben: true, aenderungen: [],
+    };
+    await db.speichere('eingang', eintrag);
+    await protokollieren('Eingangsrechnung erfasst', {
+      belegnummer: eintrag.belegnummer, dateiname: eintrag.dateiname, sha256: eintrag.sha256, format: eintrag.format,
+      eingangsdatum: eintrag.eingangsdatum, lieferant: eintrag.lieferant, nummer: eintrag.nummer, datum: eintrag.datum, brutto: eintrag.brutto,
+    });
+    await laden();
+    zeichneEingang();
+    meldung(`${eintrag.belegnummer} erfasst und festgeschrieben.`);
+    return;
+  }
+}
+
+function profilPasstNicht(k) {
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9äöüß]/g, '');
+  const empf = norm(k.empfaenger?.name), ich = norm(zustand.profil.name);
+  return empf && ich && !empf.includes(ich) && !ich.includes(empf) && !(k.empfaenger?.ustId && k.empfaenger.ustId === zustand.profil.ustId);
+}
+
+async function eingangDateien(dateien) {
+  const liste = [...dateien];
+  for (let i = 0; i < liste.length; i++) {
+    try { await eingangErfassen(liste[i], i + 1, liste.length); } catch (e) { console.error(e); meldung(`${liste[i].name}: ${e.message}`, 6000); }
+  }
+}
+
+async function eingangAktion(aktion, id) {
+  const e = zustand.eingaenge.find((x) => x.id === id);
+  if (!e) return;
+  const blob = () => new Blob([e.datei], { type: e.mime || 'application/octet-stream' });
+  if (aktion === 'original') herunterladen(blob(), `${e.belegnummer}_${e.dateiname}`);
+  if (aktion === 'ansehen') eingangAnsehen(e, blob);
+  if (aktion === 'bezahlt') {
+    const datum = prompt(`Bezahlt am (TT.MM.JJJJ) – ${e.belegnummer} · ${e.lieferant}`, datumDe(heute()));
+    if (!datum) return;
+    const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(datum.trim());
+    if (!m) { meldung('Bitte das Datum als TT.MM.JJJJ angeben.'); return; }
+    await eingangAendern(e, { bezahltAm: `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` }, 'Zahlung erfasst');
+  }
+  if (aktion === 'korrigieren') {
+    let werte = Object.fromEntries(EINGANG_FELDER.map((f) => [f, ['netto', 'steuer', 'brutto'].includes(f) ? betragFeld(e[f]) : e[f]]));
+    let hinweis = '<div class="kasten">Die Originaldatei bleibt unverändert. Alte und neue Werte werden protokolliert.</div>';
+    for (;;) {
+      const w = await eingangDialog({ titel: `${e.belegnummer} korrigieren`, info: `${esc(e.dateiname)} · erfasst ${datumDe(e.erfasst.slice(0, 10))}`, format: e.format, werte, korrektur: true, pruefung: hinweis });
+      if (!w) return;
+      const { fehler, werte: v } = eingangWerteLesen(w);
+      if (!w.grund) fehler.push('Grund der Korrektur fehlt');
+      if (fehler.length) { werte = w; hinweis = `<div class="kasten schlecht"><strong>Bitte ergänzen:</strong><ul>${fehler.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></div>`; continue; }
+      const neu = Object.fromEntries(EINGANG_FELDER.filter((f) => (v[f] || '') !== (e[f] || '')).map((f) => [f, v[f] || '']));
+      if (!Object.keys(neu).length) { meldung('Keine Änderung.'); return; }
+      await eingangAendern(e, neu, w.grund);
+      return;
+    }
+  }
+  if (aktion === 'ungueltig') {
+    const grund = prompt(`${e.belegnummer} als ungültig markieren.\n\nDer Beleg bleibt mit Originaldatei im Archiv, zählt aber nicht mehr mit. Grund (z. B. „doppelt erfasst, siehe E-2027-0003“):`);
+    if (!grund) return;
+    e.ungueltig = { grund, zeit: new Date().toISOString() };
+    await db.speichere('eingang', e);
+    await protokollieren('Eingangsrechnung ungültig', { belegnummer: e.belegnummer, grund });
+    await laden(); zeichneEingang();
+  }
+}
+
+async function eingangAendern(e, neu, grund) {
+  const vorher = Object.fromEntries(Object.keys(neu).map((f) => [f, e[f] || '']));
+  Object.assign(e, neu);
+  e.aenderungen = [...(e.aenderungen || []), { zeit: new Date().toISOString(), grund, vorher, nachher: neu }];
+  await db.speichere('eingang', e);
+  await protokollieren('Eingangsrechnung geändert', { belegnummer: e.belegnummer, grund, vorher, nachher: neu });
+  await laden(); zeichneEingang();
+  meldung(`${e.belegnummer} aktualisiert.`);
+}
+
+function eingangAnsehen(e, blob) {
+  const k = e.erkannt;
+  if (!k) {
+    // PDF oder Bild ohne Rechnungsdaten: im Browser öffnen
+    const url = URL.createObjectURL(blob());
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return;
+  }
+  const feld = (l, w) => (w ? `<div><span>${l}</span>${w}</div>` : '');
+  const partei = (p) => [esc(p.name), esc(p.strasse), esc([p.plz, p.ort].filter(Boolean).join(' ')), p.land && p.land !== 'DE' ? esc(p.land) : '', p.ustId ? `USt-IdNr. ${esc(p.ustId)}` : '', p.steuernummer ? `St.-Nr. ${esc(p.steuernummer)}` : ''].filter(Boolean).join('<br>');
+  const w = k.waehrung || 'EUR';
+  $('#ansicht-titel').textContent = `${k.typ === 'gutschrift' ? 'Gutschrift' : 'Rechnung'} ${k.nummer} · ${e.belegnummer}`;
+  $('#ansicht-inhalt').innerHTML = `
+    <div class="ansicht-kopf">
+      ${feld('Rechnungssteller', partei(k.lieferant))}
+      ${feld('Rechnungsempfänger', partei(k.empfaenger))}
+      <div>${feld('Rechnungsdatum', datumDe(k.datum))}${feld('Leistungsdatum', datumDe(k.leistungsdatum))}${feld('Fällig am', datumDe(k.faelligAm))}${feld('Format', esc(e.format))}</div>
+    </div>
+    <div class="tabelle-huelle"><table class="tabelle"><thead><tr><th>Leistung</th><th class="zahl">Menge</th><th class="zahl">Einzelpreis</th><th class="zahl">USt.</th><th class="zahl">Netto</th></tr></thead><tbody>
+      ${k.positionen.map((p) => `<tr><td>${esc(p.bezeichnung)}${p.beschreibung ? `<br><span class="klein">${esc(p.beschreibung)}</span>` : ''}</td><td class="zahl">${esc(p.menge)} ${esc(EINHEITEN[p.einheit] || p.einheit)}</td><td class="zahl">${esc(String(p.einzelpreis).replace('.', ','))}</td><td class="zahl">${p.steuersatz ? esc(p.steuersatz) + ' %' : ''}</td><td class="zahl">${p.netto ? euro(cent(p.netto), w) : ''}</td></tr>`).join('')}
+    </tbody></table></div>
+    <dl class="summen">
+      <dt>Netto</dt><dd>${euro(cent(k.netto || '0'), w)}</dd>
+      ${k.steuern.map((s) => `<dt>USt. ${esc(s.satz || '0')} % (${esc(s.kategorie)}) auf ${euro(cent(s.basis || '0'), w)}${s.grund ? ` – ${esc(s.grund)}` : ''}</dt><dd>${euro(cent(s.steuer || '0'), w)}</dd>`).join('')}
+      <dt class="gesamt">Rechnungsbetrag</dt><dd class="gesamt">${euro(cent(k.brutto || '0'), w)}</dd>
+      ${k.zahlbetrag && k.zahlbetrag !== k.brutto ? `<dt>Zahlbetrag</dt><dd>${euro(cent(k.zahlbetrag), w)}</dd>` : ''}
+    </dl>
+    <p class="klein">${k.iban ? `Zahlung an IBAN ${esc(k.iban)}${k.verwendungszweck ? `, Verwendungszweck ${esc(k.verwendungszweck)}` : ''}. ` : ''}${esc(k.zahlungsbedingungen)}</p>
+    ${k.hinweise.length ? `<p class="klein">${k.hinweise.map(esc).join('<br>')}</p>` : ''}
+    ${(e.aenderungen || []).length ? `<p class="klein"><strong>Korrekturen der erfassten Angaben:</strong><br>${e.aenderungen.map((a) => `${esc(new Date(a.zeit).toLocaleString('de-DE'))}: ${esc(Object.entries(a.nachher).map(([f, v]) => `${f} ${a.vorher[f] || '–'} → ${v || '–'}`).join(', '))} (${esc(a.grund)})`).join('<br>')}</p>` : ''}
+    <p class="klein">Diese Ansicht ist aus der E-Rechnung erzeugt. Maßgeblich ist die Originaldatei (SHA-256 <code>${e.sha256.slice(0, 16)}…</code>).</p>`;
+  $('#dialog-ansicht').showModal();
+}
+
+// ---------------- Geschäftsbereiche ----------------
+function zeichneBereiche() {
+  $('#bereich-huelle').hidden = !mehrereBereiche();
+  $('#bereich-wahl').innerHTML = zustand.bereiche.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
+  $('#bereich-wahl').value = zustand.bereich;
+  $('#bereich-liste').innerHTML = zustand.bereiche.map((b) => `<li class="${b.id === zustand.bereich ? 'aktiv' : ''}"><strong>${esc(b.name)}</strong>${b.id !== zustand.bereich ? `<button type="button" class="knopf-text" data-bereich="${esc(b.id)}">wechseln</button>` : ''}</li>`).join('');
+}
+
+async function bereichWechseln(id) {
+  clearTimeout(profilTimer); await profilUebernehmen();
+  clearTimeout(entwurfTimer); await entwurfSpeichern();
+  await db.setzeEinstellung('aktiverBereich', id);
+  location.hash = '';
+  location.reload();
+}
+
+async function bereichAnlegen() {
+  const name = prompt('Name des neuen Geschäftsbereichs, z. B. „Produkte (gewerblich)“:');
+  if (!name?.trim()) return;
+  const basis = name.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'bereich';
+  let id = basis, i = 2;
+  while (id === 'standard' || zustand.bereiche.some((b) => b.id === id)) id = `${basis}-${i++}`;
+  const bereiche = [...zustand.bereiche, { id, name: name.trim() }];
+  if (!zustand.bereiche.some((b) => b.id === 'standard')) bereiche.unshift({ id: 'standard', name: 'Hauptbereich' });
+  await db.setzeEinstellung('bereiche', bereiche);
+  // Absender- und Bankdaten übernehmen; Steuernummer und Nummernkreis gehören zum neuen Bereich
+  const p = { ...zustand.profil, steuernummer: '', naechsteNummer: '1', praefix: '' };
+  await db.setzeEinstellung(schl('profil', id), p);
+  await protokollieren('Protokoll begonnen', { bereich: name.trim(), vorhandeneRechnungen: [] }, id);
+  if (!confirm(`Bereich „${name.trim()}“ angelegt. Jetzt wechseln?\n\nTragen Sie dort unter „Meine Daten“ die Steuernummer und einen eigenen Nummernkreis (Präfix) ein.`)) { await laden(); zeichneBereiche(); return; }
+  await bereichWechseln(id);
+}
+
+async function bereichUmbenennen() {
+  const alt = bereichName();
+  const name = prompt('Neuer Name für diesen Geschäftsbereich:', alt);
+  if (!name?.trim() || name.trim() === alt) return;
+  const bereiche = zustand.bereiche.some((b) => b.id === zustand.bereich) ? zustand.bereiche : [{ id: 'standard', name: 'Hauptbereich' }];
+  await db.setzeEinstellung('bereiche', bereiche.map((b) => (b.id === zustand.bereich ? { ...b, name: name.trim() } : b)));
+  await protokollieren('Bereich umbenannt', { vorher: alt, nachher: name.trim() });
+  await laden(); zeichneBereiche();
 }
 
 // ---------------- Start ----------------
@@ -675,7 +1018,7 @@ async function start() {
   }
   kundenAuswahlFuellen();
   profilFuellen();
-  const entwurf = await db.einstellung('entwurf');
+  const entwurf = await db.einstellung(schl('entwurf'));
   formularFuellen(entwurf || {});
   formR.nummer.dataset.vorschlag = nummerVorschlag();
 
@@ -701,7 +1044,7 @@ async function start() {
   $('#nur-xml').addEventListener('click', nurXml);
   $('#formular-leeren').addEventListener('click', async () => {
     if (!confirm('Formular leeren? Der Entwurf geht verloren.')) return;
-    await db.setzeEinstellung('entwurf', null);
+    await db.setzeEinstellung(schl('entwurf'), null);
     formularFuellen({});
   });
   $('#import-xml').addEventListener('change', (e) => { if (e.target.files[0]) xmlImportieren(e.target.files[0]); e.target.value = ''; });
@@ -709,13 +1052,33 @@ async function start() {
   $('#archiv-export').addEventListener('click', () => {
     const m = $('#archiv-monat').value;
     if (!m) return;
-    archivHerunterladen({ von: `${m}-01`, bis: monatsEnde(m), titel: `Archivpaket ${monatName(m)}`, datei: `Rechnungsarchiv_${m}.zip`, monat: m });
+    archivHerunterladen({ von: `${m}-01`, bis: monatsEnde(m), titel: `Archivpaket ${monatName(m)}`, datei: `Rechnungsarchiv_${bereichSlug()}${m}.zip`, monat: m });
   });
   $('#pruefer-export').addEventListener('click', () => {
-    const j = $('#filter-jahr').value || heute().slice(0, 4);
-    archivHerunterladen({ von: `${j}-01-01`, bis: `${j}-12-31`, titel: `Export für die Betriebsprüfung ${j}`, datei: `Betriebspruefung_Rechnungsausgang_${j}.zip` });
+    const j = $('#archiv-jahr').value || heute().slice(0, 4);
+    archivHerunterladen({ von: `${j}-01-01`, bis: `${j}-12-31`, titel: `Export für die Betriebsprüfung ${j}`, datei: `Betriebspruefung_Rechnungen_${bereichSlug()}${j}.zip` });
   });
   $('#protokoll-zeigen').addEventListener('click', protokollZeigen);
+
+  // Eingangsrechnungen
+  $('#eingang-datei').addEventListener('change', (e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) eingangDateien(f); });
+  const ablage = $('#eingang-ablage');
+  ablage.addEventListener('dragover', (e) => { e.preventDefault(); ablage.classList.add('ziehen'); });
+  ablage.addEventListener('dragleave', () => ablage.classList.remove('ziehen'));
+  ablage.addEventListener('drop', (e) => { e.preventDefault(); ablage.classList.remove('ziehen'); if (e.dataTransfer.files.length) eingangDateien(e.dataTransfer.files); });
+  $('#eingang-jahr').addEventListener('change', zeichneEingang);
+  $('#eingang-status').addEventListener('change', zeichneEingang);
+  $('#tabelle-eingang').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-aktion]');
+    if (b) eingangAktion(b.dataset.aktion, b.closest('tr').dataset.id);
+  });
+
+  // Geschäftsbereiche
+  zeichneBereiche();
+  $('#bereich-wahl').addEventListener('change', (e) => bereichWechseln(e.target.value));
+  $('#bereich-neu').addEventListener('click', bereichAnlegen);
+  $('#bereich-umbenennen').addEventListener('click', bereichUmbenennen);
+  $('#bereich-liste').addEventListener('click', (e) => { const b = e.target.closest('[data-bereich]'); if (b) bereichWechseln(b.dataset.bereich); });
   $('#archiv-pruefen').addEventListener('change', (e) => { if (e.target.files[0]) archivDateiPruefen(e.target.files[0]); e.target.value = ''; });
   $('#filter-jahr').addEventListener('change', zeichneListe);
   $('#filter-status').addEventListener('change', zeichneListe);
@@ -762,11 +1125,11 @@ async function start() {
     const bytes = new Uint8Array(await f.arrayBuffer());
     let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     zustand.profil.logo = { typ, daten: btoa(s) };
-    await db.setzeEinstellung('profil', zustand.profil);
+    await db.setzeEinstellung(schl('profil'), zustand.profil);
     profilFuellen(); meldung('Logo gespeichert.');
   });
   $('#logo-entfernen').addEventListener('click', async () => {
-    delete zustand.profil.logo; await db.setzeEinstellung('profil', zustand.profil); profilFuellen();
+    delete zustand.profil.logo; await db.setzeEinstellung(schl('profil'), zustand.profil); profilFuellen();
   });
   $('#profil-export').addEventListener('click', async () => {
     clearTimeout(profilTimer); await profilUebernehmen();
@@ -779,7 +1142,7 @@ async function start() {
       const d = JSON.parse(await f.text());
       if (d.format !== 'e-rechnung-de-profil') throw new Error('Das ist keine Profil-Datei dieses Werkzeugs.');
       zustand.profil = { ...STANDARD_PROFIL, ...d.profil };
-      await db.setzeEinstellung('profil', zustand.profil);
+      await db.setzeEinstellung(schl('profil'), zustand.profil);
       profilFuellen(); meldung('Profil geladen.');
     } catch (err) { meldung(err.message, 6000); }
   });
@@ -798,21 +1161,22 @@ async function start() {
     try {
       await db.sicherungEinspielen(await f.text(), { ersetzen });
       await protokollieren('Sicherung eingespielt', { datei: f.name, ersetzen });
-      await laden(); kundenAuswahlFuellen(); profilFuellen(); formularFuellen((await db.einstellung('entwurf')) || {});
+      await laden(); kundenAuswahlFuellen(); profilFuellen(); formularFuellen((await db.einstellung(schl('entwurf'))) || {});
       meldung('Sicherung eingespielt.');
     } catch (err) { meldung(err.message, 6000); }
   });
   $('#alles-loeschen').addEventListener('click', async () => {
-    if (!confirm('Wirklich ALLE Daten (Meine Daten, Kunden, Rechnungen, Protokoll) in diesem Browser löschen?\n\nIhre Archivpakete bleiben davon unberührt. Laden Sie vorher die Archivpakete aller Monate herunter.')) return;
+    if (!confirm('Wirklich ALLE Daten (alle Geschäftsbereiche: Meine Daten, Kunden, Rechnungen, Eingangsrechnungen, Protokoll) in diesem Browser löschen?\n\nIhre Archivpakete bleiben davon unberührt. Laden Sie vorher die Archivpakete aller Monate herunter.')) return;
     if (!confirm('Letzte Rückfrage: Das lässt sich nicht rückgängig machen. Haben Sie eine Sicherung?')) return;
-    for (const s of ['einstellungen', 'kunden', 'rechnungen', 'protokoll']) await db.leere(s);
+    for (const s of db.STORES) await db.leere(s);
     location.reload();
   });
 
   await letzteSicherungAnzeigen();
   const start = location.hash.slice(1);
-  zeigeTab(['rechnung', 'liste', 'kunden', 'profil'].includes(start) ? start : (zustand.profil.name ? 'rechnung' : 'profil'));
+  zeigeTab(['rechnung', 'liste', 'eingang', 'kunden', 'archiv', 'profil'].includes(start) ? start : (zustand.profil.name ? 'rechnung' : 'profil'));
   if (!zustand.profil.name) meldung('Willkommen! Tragen Sie zuerst Ihre eigenen Daten ein.', 5000);
+  document.body.dataset.bereit = '1'; // Seite fertig geladen (für Tests)
 }
 
 start();

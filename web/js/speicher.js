@@ -2,8 +2,8 @@
 // wenn IndexedDB nicht verfügbar ist (z. B. in manchen privaten Fenstern).
 
 const DB_NAME = 'e-rechnung-de';
-const DB_VERSION = 2;
-const STORES = ['einstellungen', 'kunden', 'rechnungen', 'protokoll'];
+const DB_VERSION = 3;
+export const STORES = ['einstellungen', 'kunden', 'rechnungen', 'protokoll', 'eingang'];
 
 let dbPromise = null;
 let fluechtig = null;
@@ -62,6 +62,7 @@ export function neueId() {
 }
 
 // ---------- Sicherung ----------
+const BINAER = ['pdf', 'datei']; // Rechnungs-PDF, Originaldatei einer Eingangsrechnung
 function b64(bytes) {
   let s = '';
   const u = new Uint8Array(bytes);
@@ -78,7 +79,11 @@ function ausB64(s) {
 export async function sicherungErstellen() {
   const daten = { format: 'e-rechnung-de-sicherung', version: 1, erstellt: new Date().toISOString() };
   for (const s of STORES) {
-    daten[s] = (await alle(s)).map((o) => (o.pdf ? { ...o, pdf: b64(o.pdf) } : o));
+    daten[s] = (await alle(s)).map((o) => {
+      const k = { ...o };
+      for (const f of BINAER) if (k[f]) k[f] = b64(k[f]);
+      return k;
+    });
   }
   return JSON.stringify(daten, null, 1);
 }
@@ -87,7 +92,11 @@ export async function sicherungEinspielen(text, { ersetzen }) {
   const d = JSON.parse(text);
   if (d.format !== 'e-rechnung-de-sicherung') throw new Error('Das ist keine Sicherungsdatei dieses Werkzeugs.');
   for (const s of STORES) {
-    if (ersetzen) await leere(s);
-    for (const o of d[s] || []) await speichere(s, o.pdf ? { ...o, pdf: ausB64(o.pdf) } : o);
+    if (ersetzen && d[s]) await leere(s);
+    for (const o of d[s] || []) {
+      const k = { ...o };
+      for (const f of BINAER) if (typeof k[f] === 'string') k[f] = ausB64(k[f]);
+      await speichere(s, k);
+    }
   }
 }

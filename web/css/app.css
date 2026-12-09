@@ -181,3 +181,22 @@ input[aria-invalid="true"] { border-color: var(--schlecht); background: var(--sc
 .marke-status.storniert, .marke-status.storno { background: #eceae4; color: var(--text-leise); }
 #archiv .feldreihe { align-items: flex-end; }
 #archiv .knopfreihe .knopf { margin-top: 0; }
+
+/* ---------- Geschäftsbereiche ---------- */
+.kopf-innen { position: relative; }
+.bereich-wahl { position: absolute; top: 20px; right: 20px; display: flex; gap: 8px; align-items: center; font-size: .85rem; opacity: .95; }
+.bereich-wahl select { font: inherit; padding: 5px 8px; border-radius: 7px; border: 1px solid rgba(255, 255, 255, .4); background: rgba(255, 255, 255, .12); color: #fff; }
+.bereich-wahl select option { color: var(--text); }
+@media (max-width: 760px) { .bereich-wahl { position: static; margin-top: 10px; } }
+.bereich-liste { list-style: none; padding: 0; margin: 8px 0; }
+.bereich-liste li { padding: 6px 0; border-bottom: 1px solid var(--linie); display: flex; justify-content: space-between; gap: 8px; }
+.bereich-liste li.aktiv strong::after { content: " · aktiv"; font-weight: 400; color: var(--text-leise); }
+
+/* ---------- Eingang ---------- */
+.ablage { display: block; border: 2px dashed #b9c9cf; border-radius: var(--radius); padding: 18px; margin: 12px 0; text-align: center; cursor: pointer; background: #fbfaf7; }
+.ablage:hover, .ablage.ziehen { background: var(--akzent-hell); border-color: var(--akzent); }
+.ablage strong { display: block; color: var(--akzent); margin-bottom: 4px; }
+.marke-status.ungueltig { background: #eceae4; color: var(--text-leise); text-decoration: line-through; }
+.ansicht-kopf { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 24px; margin-bottom: 14px; }
+.ansicht-kopf div span { display: block; font-size: .8rem; color: var(--text-leise); }
+[hidden] { display: none !important; }

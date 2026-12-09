@@ -21,11 +21,19 @@ export function kanonisch(wert) {
   return JSON.stringify(wert ?? null);
 }
 
-export async function eintragBerechnen(vorheriger, aktion, daten, zeit = new Date().toISOString()) {
+// Jeder Geschäftsbereich hat eine eigene Kette. Der erste Bereich ('standard') trägt keine
+// Bereichskennung, damit Protokolle aus älteren Versionen gültig bleiben.
+export const bereichFeld = (bereich) => (bereich && bereich !== 'standard' ? bereich : undefined);
+export const protokollId = (bereich, nr) => (bereichFeld(bereich) ? `${bereich}-` : '') + String(nr).padStart(10, '0');
+
+export async function eintragBerechnen(vorheriger, aktion, daten, zeit = new Date().toISOString(), bereich = 'standard') {
   const nr = vorheriger ? vorheriger.nr + 1 : 1;
-  const kern = { nr, zeit, aktion, daten, vorher: vorheriger ? vorheriger.hash : NULL_HASH };
-  return { id: String(nr).padStart(10, '0'), ...kern, hash: await sha256(kanonisch(kern)) };
+  const kern = { nr, zeit, aktion, daten, vorher: vorheriger ? vorheriger.hash : NULL_HASH, bereich: bereichFeld(bereich) };
+  return { id: protokollId(bereich, nr), ...kern, hash: await sha256(kanonisch(kern)) };
 }
+
+// Einträge eines Bereichs aus allen Einträgen
+export const eintraegeDesBereichs = (alle, bereich) => alle.filter((e) => (e.bereich || 'standard') === (bereich || 'standard'));
 
 export async function kettePruefen(eintraege) {
   const fehler = [];
@@ -35,7 +43,7 @@ export async function kettePruefen(eintraege) {
     const e = liste[i];
     if (e.nr !== i + 1) fehler.push(`Eintrag ${i + 1} fehlt oder ist doppelt (gefunden: ${e.nr})`);
     if (e.vorher !== vorher) fehler.push(`Eintrag ${e.nr}: Verweis auf den vorherigen Eintrag stimmt nicht`);
-    const soll = await sha256(kanonisch({ nr: e.nr, zeit: e.zeit, aktion: e.aktion, daten: e.daten, vorher: e.vorher }));
+    const soll = await sha256(kanonisch({ nr: e.nr, zeit: e.zeit, aktion: e.aktion, daten: e.daten, vorher: e.vorher, bereich: e.bereich }));
     if (soll !== e.hash) fehler.push(`Eintrag ${e.nr} (${e.aktion}) wurde nachträglich verändert`);
     vorher = e.hash;
   }

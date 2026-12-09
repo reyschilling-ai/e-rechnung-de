@@ -18,10 +18,15 @@
         <p class="unterzeile">XRechnung und ZUGFeRD direkt im Browser. Ihre Daten bleiben auf diesem Gerät.</p>
       </div>
     </div>
-    <nav class="tabs" role="tablist" aria-label="Bereiche">
+    <label class="bereich-wahl" id="bereich-huelle" hidden>Geschäftsbereich
+      <select id="bereich-wahl" aria-label="Geschäftsbereich"></select>
+    </label>
+    <nav class="tabs" role="tablist" aria-label="Ansichten">
       <button role="tab" data-tab="rechnung" aria-selected="true">Rechnung schreiben</button>
       <button role="tab" data-tab="liste" aria-selected="false">Rechnungen</button>
+      <button role="tab" data-tab="eingang" aria-selected="false">Eingang</button>
       <button role="tab" data-tab="kunden" aria-selected="false">Kunden</button>
+      <button role="tab" data-tab="archiv" aria-selected="false">Archiv</button>
       <button role="tab" data-tab="profil" aria-selected="false">Meine Daten</button>
     </nav>
   </div>
@@ -149,21 +154,31 @@
       <p class="klein">Erstellte Rechnungen sind festgeschrieben und lassen sich nicht mehr ändern oder löschen. Korrigieren Sie eine Rechnung mit „Storno“ und schreiben Sie bei Bedarf eine neue (z. B. über „Kopie“).</p>
     </div>
 
-    <div class="karte" id="archiv">
-      <div class="karte-kopf"><h2>Archiv</h2><span class="klein" id="kette-status"></span></div>
-      <p class="klein">Laden Sie jeden Monat das Archivpaket herunter und legen Sie es unverändert in Ihren eigenen Speicher, am besten an zwei Orten. Es enthält alle Rechnungen als PDF und XML, das Rechnungsausgangsbuch, das Protokoll und Prüfsummen.</p>
-      <div class="feldreihe">
-        <label class="feld">Monat<select id="archiv-monat"></select></label>
-        <div class="knopfreihe"><button type="button" class="knopf" id="archiv-export">Archivpaket herunterladen</button></div>
+  </section>
+
+
+  <!-- ============ Eingangsrechnungen ============ -->
+  <section id="tab-eingang" class="tab" role="tabpanel" hidden>
+    <div class="karte">
+      <div class="karte-kopf">
+        <h2>Eingangsrechnungen</h2>
+        <div class="filter">
+          <select id="eingang-jahr" aria-label="Jahr"></select>
+          <select id="eingang-status" aria-label="Status">
+            <option value="">alle</option><option value="offen">offen</option><option value="ueberfaellig">überfällig</option>
+            <option value="bezahlt">bezahlt</option><option value="ungueltig">ungültig</option>
+          </select>
+        </div>
       </div>
-      <div id="archiv-offen" class="klein"></div>
-      <div class="knopfreihe">
-        <button type="button" class="knopf-zweit" id="pruefer-export">Export für Betriebsprüfung (Jahr)</button>
-        <button type="button" class="knopf-zweit" id="protokoll-zeigen">Protokoll ansehen</button>
-        <label class="knopf-zweit">Archivpaket prüfen<input type="file" id="archiv-pruefen" accept=".zip,application/zip" hidden></label>
-        <a class="knopf-zweit" href="vorlagen/verfahrensdokumentation.md" download="Verfahrensdokumentation-Vorlage.md">Vorlage Verfahrensdokumentation</a>
-      </div>
-      <div id="archiv-ergebnis" class="pruefliste" aria-live="polite"></div>
+      <label class="ablage" id="eingang-ablage">
+        <strong>Belege hier ablegen oder auswählen</strong>
+        <span class="klein">E-Rechnungen (XRechnung als XML, ZUGFeRD/Factur-X als PDF), PDF-Rechnungen oder Fotos von Belegen. Mehrere Dateien auf einmal gehen auch.</span>
+        <input type="file" id="eingang-datei" multiple accept=".xml,.pdf,.png,.jpg,.jpeg,text/xml,application/xml,application/pdf,image/png,image/jpeg" hidden>
+      </label>
+      <div class="kennzahlen" id="eingang-kennzahlen"></div>
+      <div class="tabelle-huelle"><table class="tabelle" id="tabelle-eingang"></table></div>
+      <p class="leer" id="eingang-leer" hidden>Noch keine Eingangsrechnungen erfasst.</p>
+      <p class="klein">Die Originaldatei wird unverändert gespeichert und mit ihrer Prüfsumme protokolliert. Sie lässt sich nicht löschen oder ersetzen. Angaben wie Betrag oder Kategorie können Sie korrigieren; jede Korrektur steht mit altem und neuem Wert im Protokoll. Doppelt erfasste oder irrtümlich abgelegte Belege markieren Sie als ungültig.</p>
     </div>
   </section>
 
@@ -195,6 +210,30 @@
           <button class="knopf-text gefahr" type="button" id="kunde-loeschen">Löschen</button>
         </div>
       </form>
+    </div>
+  </section>
+
+
+  <!-- ============ Archiv ============ -->
+  <section id="tab-archiv" class="tab" role="tabpanel" hidden>
+    <div class="karte" id="archiv">
+      <div class="karte-kopf"><h2>Archiv</h2><span class="klein" id="kette-status"></span></div>
+      <p class="klein">Laden Sie jeden Monat das Archivpaket herunter und legen Sie es unverändert in Ihren eigenen Speicher, am besten an zwei Orten. Es enthält die Ausgangsrechnungen als PDF und XML, die Eingangsrechnungen als Originaldateien, das Rechnungsausgangs- und das Rechnungseingangsbuch, das Protokoll und Prüfsummen. Eingangsrechnungen zählen zu dem Monat, in dem sie eingegangen sind.</p>
+      <div class="feldreihe">
+        <label class="feld">Monat<select id="archiv-monat"></select></label>
+        <div class="knopfreihe"><button type="button" class="knopf" id="archiv-export">Archivpaket herunterladen</button></div>
+      </div>
+      <div id="archiv-offen" class="klein"></div>
+      <div class="feldreihe">
+        <label class="feld schmal">Jahr<select id="archiv-jahr"></select></label>
+        <div class="knopfreihe">
+          <button type="button" class="knopf-zweit" id="pruefer-export">Export für Betriebsprüfung (Jahr)</button>
+          <button type="button" class="knopf-zweit" id="protokoll-zeigen">Protokoll ansehen</button>
+          <label class="knopf-zweit">Archivpaket prüfen<input type="file" id="archiv-pruefen" accept=".zip,application/zip" hidden></label>
+          <a class="knopf-zweit" href="vorlagen/verfahrensdokumentation.md" download="Verfahrensdokumentation-Vorlage.md">Vorlage Verfahrensdokumentation</a>
+        </div>
+      </div>
+      <div id="archiv-ergebnis" class="pruefliste" aria-live="polite"></div>
     </div>
   </section>
 
@@ -268,6 +307,15 @@
 
       <aside class="spalte-seite">
         <div class="karte">
+          <h2>Geschäftsbereiche</h2>
+          <p class="klein">Für getrennte Tätigkeiten mit eigener Steuernummer, z. B. freiberufliche Trainings und gewerblichen Produktverkauf. Jeder Bereich hat eigene Absenderdaten, einen eigenen Nummernkreis, eigene Eingangsrechnungen, ein eigenes Protokoll und eigene Archivpakete. Die Kundenliste ist gemeinsam.</p>
+          <ul class="bereich-liste" id="bereich-liste"></ul>
+          <div class="knopfreihe">
+            <button type="button" class="knopf-zweit" id="bereich-neu">+ Neuer Bereich</button>
+            <button type="button" class="knopf-text" id="bereich-umbenennen">Aktuellen Bereich umbenennen</button>
+          </div>
+        </div>
+        <div class="karte">
           <h2>Profil-Datei</h2>
           <p class="klein">Ihre Absender-, Steuer- und Bankdaten als Datei, z. B. für einen zweiten Rechner.</p>
           <div class="knopfreihe">
@@ -313,6 +361,53 @@
       <button class="knopf" value="ok">Speichern</button>
       <button class="knopf-zweit" value="abbrechen" formnovalidate>Abbrechen</button>
     </div>
+  </form>
+</dialog>
+
+<dialog id="dialog-eingang" class="dialog breit">
+  <form method="dialog" id="form-eingang" novalidate>
+    <div class="karte-kopf"><h2 id="eingang-titel">Eingangsrechnung erfassen</h2><span class="klein" id="eingang-format"></span></div>
+    <p class="klein" id="eingang-info"></p>
+    <div class="feldreihe">
+      <label class="feld">Eingegangen am<input name="eingangsdatum" type="date" required></label>
+      <label class="feld">Belegart
+        <select name="typ"><option value="rechnung">Rechnung</option><option value="gutschrift">Gutschrift / Rechnungskorrektur</option></select>
+      </label>
+      <label class="feld">Kategorie<input name="kategorie" list="kategorien" placeholder="z. B. Software, Reise, Porto"></label>
+    </div>
+    <div class="feldreihe">
+      <label class="feld breit">Lieferant<input name="lieferant" required></label>
+      <label class="feld">USt-IdNr. Lieferant<input name="lieferantUstId"></label>
+    </div>
+    <div class="feldreihe">
+      <label class="feld">Rechnungsnummer<input name="nummer"></label>
+      <label class="feld">Rechnungsdatum<input name="datum" type="date"></label>
+      <label class="feld">Fällig am<input name="faelligAm" type="date"></label>
+    </div>
+    <div class="feldreihe">
+      <label class="feld">Netto<input name="netto" class="zahl" inputmode="decimal"></label>
+      <label class="feld">Umsatzsteuer<input name="steuer" class="zahl" inputmode="decimal"></label>
+      <label class="feld">Brutto<input name="brutto" class="zahl" inputmode="decimal" required></label>
+      <label class="feld schmal">Währung<input name="waehrung" maxlength="3"></label>
+    </div>
+    <div class="feldreihe">
+      <label class="feld">Bezahlt am<input name="bezahltAm" type="date"></label>
+      <label class="feld breit">Notiz<input name="notiz"></label>
+    </div>
+    <label class="feld breit" id="eingang-grund-feld" hidden>Grund der Korrektur<input name="grund" placeholder="z. B. Betrag falsch abgelesen"></label>
+    <div id="eingang-pruefung" class="pruefliste"></div>
+    <div class="knopfreihe">
+      <button class="knopf" value="ok" id="eingang-speichern">Erfassen und festschreiben</button>
+      <button class="knopf-zweit" value="abbrechen" formnovalidate>Abbrechen</button>
+    </div>
+  </form>
+</dialog>
+<datalist id="kategorien"></datalist>
+
+<dialog id="dialog-ansicht" class="dialog breit">
+  <form method="dialog">
+    <div class="karte-kopf"><h2 id="ansicht-titel">Rechnung</h2><button class="knopf-zweit" value="zu">Schließen</button></div>
+    <div id="ansicht-inhalt"></div>
   </form>
 </dialog>
 

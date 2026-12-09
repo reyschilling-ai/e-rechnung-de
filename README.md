@@ -11,6 +11,8 @@ Die einfachste Variante braucht keine Installation. Sie tragen Ihre Daten einmal
 - **Rechnungsliste** mit Status offen, überfällig oder bezahlt und erfassten Zahlungseingängen
 - **Kundenliste**, Logo, fortlaufende Rechnungsnummern
 - **Eine frühere XRechnung einlesen** und als Vorlage nutzen
+- **Eingangsrechnungen** erfassen: XRechnung (CII und UBL), ZUGFeRD/Factur-X-PDF, PDF oder Foto. Rechnungsdaten aus E-Rechnungen werden ausgelesen und lesbar angezeigt
+- **Mehrere Geschäftsbereiche**, z. B. freiberuflich und gewerblich mit getrennten Steuernummern, Nummernkreisen und Archiven
 - **Profil-Datei und Komplettsicherung** zum Mitnehmen auf einen anderen Rechner
 
 Alles läuft in Ihrem Browser, es gibt keinen Server und kein Konto. Rechnungs-, Kunden- und Bankdaten verlassen das Gerät nicht. Vor jeder E-Rechnung laufen die offiziellen Prüfregeln von EN 16931 und XRechnung 3.0 direkt im Browser. Sie stammen aus der KoSIT-Konfiguration und werden in den automatischen Tests Fall für Fall mit dem KoSIT-Validator abgeglichen. Die erzeugten PDFs prüft Mustang mit veraPDF.
@@ -22,8 +24,10 @@ Die Daten liegen im Speicher dieses einen Browsers. Wer ihn leert, verliert sie.
 Die Browser-Version unterstützt eine GoBD-konforme Arbeitsweise mit eigenem Speicher:
 
 - **Festschreibung:** Erstellte Rechnungen lassen sich nicht ändern oder löschen. Korrigiert wird mit einer Stornorechnung (bei E-Rechnungen eine geprüfte XRechnung der Art 381 mit Bezug auf das Original).
+- **Eingangsrechnungen im Original:** Die eingegangene Datei wird unverändert gespeichert, bei E-Rechnungen also das XML bzw. die ZUGFeRD-PDF. Sie lässt sich nicht löschen oder ersetzen. Erfasste Angaben (Betrag, Kategorie, Zahlung) sind korrigierbar, jede Korrektur steht mit altem und neuem Wert und Grund im Protokoll. Doppelt hochgeladene Dateien werden erkannt, irrtümlich erfasste Belege als ungültig markiert statt gelöscht.
+- **Geschäftsbereiche:** Jeder Bereich hat eigene Absenderdaten, einen eigenen Nummernkreis, ein eigenes Protokoll und eigene Archivpakete.
 - **Protokoll:** Jeder Vorgang wird mit Zeitstempel und SHA-256-Prüfsummen der erzeugten Dateien protokolliert. Die Einträge sind verkettet, nachträgliche Änderungen fallen auf. Lücken in den Rechnungsnummern werden angezeigt.
-- **Archivpaket pro Monat:** ZIP mit allen Rechnungen als PDF und XML, Rechnungsausgangsbuch (CSV mit index.xml nach dem Beschreibungsstandard), Protokoll und Prüfsummenliste. Die Seite erinnert an fehlende Monate. Ob ein Paket unverändert ist, prüft „Archivpaket prüfen“ oder `sha256sum -c pruefsummen.sha256`.
+- **Archivpaket pro Monat:** ZIP mit allen Ausgangsrechnungen als PDF und XML, den Originalen der Eingangsrechnungen, Rechnungsausgangs- und Rechnungseingangsbuch (CSV mit index.xml nach dem Beschreibungsstandard), Protokoll und Prüfsummenliste. Eingangsrechnungen zählen zum Monat ihres Eingangs. Die Seite erinnert an fehlende Monate. Ob ein Paket unverändert ist, prüft „Archivpaket prüfen“ oder `sha256sum -c pruefsummen.sha256`.
 - **Export für die Betriebsprüfung:** dasselbe Paket für ein ganzes Jahr.
 - **[Vorlage Verfahrensdokumentation](web/vorlagen/verfahrensdokumentation.md)** zum Ausfüllen.
 

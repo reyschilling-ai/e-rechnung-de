@@ -12,7 +12,7 @@ with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=sys.argv[3] if len(sys.argv) > 3 else None)
     seite = browser.new_page(accept_downloads=True, viewport={"width": 1280, "height": 1000})
     seite.on("pageerror", lambda e: fehler.append(str(e)))
-    seite.on("dialog", lambda d: d.accept())
+    seite.on("dialog", lambda d: d.accept(d.default_value or "doppelt erfasst") if d.type == "prompt" else d.accept())
     seite.on("console", lambda m: fehler.append(m.text) if m.type == "error" else None)
     seite.goto(basis + "/index.html")
     expect(seite.locator("#tab-profil")).to_be_visible()  # Erststart -> Meine Daten
@@ -98,6 +98,7 @@ with sync_playwright() as pw:
     seite.screenshot(path=str(ziel / "4b_storno.png"), full_page=True)
 
     # Protokoll
+    seite.click("button[data-tab=archiv]")
     seite.click("#protokoll-zeigen")
     expect(seite.locator("#protokoll-inhalt")).to_contain_text("Prüfsummenkette intakt")
     seite.screenshot(path=str(ziel / "4c_protokoll.png"))
@@ -116,6 +117,60 @@ with sync_playwright() as pw:
     seite.set_input_files("#archiv-pruefen", str(archiv))
     expect(seite.locator("#archiv-ergebnis")).to_contain_text("unverändert")
     seite.screenshot(path=str(ziel / "4d_archiv.png"), full_page=True)
+
+    # Eingangsrechnungen: UBL-XRechnung und ZUGFeRD-PDF erfassen, Dublette, Korrektur, ungültig, Archiv
+    hier = pathlib.Path(__file__).parent
+    seite.click("button[data-tab=eingang]")
+    seite.set_input_files("#eingang-datei", [str(hier / "ubl_beispiel.xml"), str(pdf)])
+    dlg = seite.locator("#dialog-eingang")
+    expect(dlg).to_be_visible()
+    expect(dlg.locator("[name=lieferant]")).to_have_value("Hosting & Co. GmbH")
+    expect(dlg.locator("[name=brutto]")).to_have_value("23,80")
+    expect(seite.locator("#eingang-format")).to_have_text("XRechnung (UBL)")
+    dlg.locator("[name=kategorie]").fill("IT und Software")
+    seite.screenshot(path=str(ziel / "7a_eingang_dialog.png"))
+    dlg.locator("#eingang-speichern").click()
+    expect(dlg.locator("[name=lieferant]")).to_have_value("Erika Mustermann")  # zweite Datei: ZUGFeRD
+    expect(seite.locator("#eingang-format")).to_contain_text("ZUGFeRD")
+    expect(seite.locator("#eingang-pruefung")).to_contain_text("Rechnungsempfänger")
+    dlg.locator("#eingang-speichern").click()
+    expect(seite.locator("#tabelle-eingang tbody tr")).to_have_count(2)
+    # Dublette wird übersprungen
+    seite.set_input_files("#eingang-datei", str(hier / "ubl_beispiel.xml"))
+    expect(seite.locator(".meldung")).to_contain_text("schon als E-")
+    # Korrektur mit Grund
+    zeile = seite.locator("#tabelle-eingang tr", has_text="Hosting")
+    zeile.locator("[data-aktion=korrigieren]").click()
+    dlg.locator("[name=kategorie]").fill("Hosting")
+    dlg.locator("#eingang-speichern").click()
+    expect(seite.locator("#eingang-pruefung")).to_contain_text("Grund der Korrektur fehlt")
+    dlg.locator("[name=grund]").fill("genauere Kategorie")
+    dlg.locator("#eingang-speichern").click()
+    expect(zeile).to_contain_text("Hosting")
+    zeile.locator("[data-aktion=bezahlt]").click()
+    expect(zeile).to_contain_text("bezahlt")
+    seite.locator("#tabelle-eingang tr", has_text="Erika").locator("[data-aktion=ungueltig]").click()
+    expect(seite.locator("#tabelle-eingang tr", has_text="Erika")).to_contain_text("ungültig")
+    zeile.locator("[data-aktion=ansehen]").click()
+    expect(seite.locator("#ansicht-inhalt")).to_contain_text("Webhosting Januar")
+    seite.screenshot(path=str(ziel / "7b_eingang_ansicht.png"))
+    seite.locator("#dialog-ansicht button[value=zu]").click()
+    seite.screenshot(path=str(ziel / "7c_eingang_liste.png"), full_page=True)
+    seite.click("button[data-tab=archiv]")
+    monat = seite.evaluate("new Date().toISOString().slice(0, 7)")
+    seite.select_option("#archiv-monat", monat)
+    with seite.expect_download() as de:
+        seite.click("#archiv-export")
+    archiv2 = ziel / "archiv_eingang.zip"
+    de.value.save_as(archiv2)
+    namen2 = zipfile.ZipFile(archiv2).namelist()
+    assert "rechnungseingangsbuch.csv" in namen2 and sum(n.startswith("eingang/") for n in namen2) == 2, namen2
+    seite.set_input_files("#archiv-pruefen", str(archiv2))
+    expect(seite.locator("#archiv-ergebnis")).to_contain_text("unverändert")
+    seite.click("#protokoll-zeigen")
+    expect(seite.locator("#protokoll-inhalt")).to_contain_text("Eingangsrechnung geändert")
+    expect(seite.locator("#protokoll-inhalt")).to_contain_text("Prüfsummenkette intakt")
+    seite.locator("#dialog-protokoll button[value=zu]").click()
 
     # Kunden
     seite.click("button[data-tab=kunden]")
@@ -137,6 +192,35 @@ with sync_playwright() as pw:
     d = json.loads(sich.read_text())
     assert len(d["rechnungen"]) == 3 and len(d["kunden"]) == 2, d.keys()
     assert len(d["protokoll"]) >= 6, len(d["protokoll"])
+    assert len(d["eingang"]) == 2 and isinstance(d["eingang"][0]["datei"], str), "Eingang fehlt in der Sicherung"
+
+    # Zweiter Geschäftsbereich: eigener Nummernkreis, eigene Liste, eigenes Protokoll
+    seite.click("#bereich-neu")  # prompt -> "doppelt erfasst" als Name, confirm -> wechseln
+    seite.wait_for_load_state("load")
+    expect(seite.locator("#bereich-huelle")).to_be_visible()
+    expect(seite.locator("#form-rechnung [name=nummer]")).to_have_value("001")  # neuer Bereich, noch ohne Präfix
+    seite.click("button[data-tab=profil]")
+    expect(seite.locator("#form-profil [name=name]")).to_have_value("Erika Mustermann")
+    expect(seite.locator("#form-profil [name=steuernummer]")).to_have_value("")
+    seite.locator("#form-profil [name=steuernummer]").fill("98/765/43210")
+    seite.locator("#form-profil [name=praefix]").fill("P-2027-")
+    seite.locator("#form-profil button[type=submit]").click()
+    seite.click("button[data-tab=liste]")
+    expect(seite.locator("#liste-leer")).to_be_visible()
+    seite.click("button[data-tab=eingang]")
+    expect(seite.locator("#eingang-leer")).to_be_visible()
+    seite.click("button[data-tab=rechnung]")
+    expect(seite.locator("#form-rechnung [name=nummer]")).to_have_value("P-2027-001")
+    seite.screenshot(path=str(ziel / "8_zweiter_bereich.png"), full_page=True)
+    seite.click("button[data-tab=archiv]")
+    seite.click("#protokoll-zeigen")
+    expect(seite.locator("#protokoll-inhalt")).to_contain_text("Protokoll begonnen")
+    expect(seite.locator("#protokoll-inhalt tbody tr")).to_have_count(1)
+    seite.locator("#dialog-protokoll button[value=zu]").click()
+    seite.select_option("#bereich-wahl", "standard")
+    expect(seite.locator("#form-rechnung [name=nummer]")).to_have_value("2027-004")
+    seite.click("button[data-tab=liste]")
+    expect(seite.locator("#tabelle-rechnungen tbody tr")).to_have_count(3)
 
     # Mobile Ansicht
     seite.set_viewport_size({"width": 390, "height": 844})
@@ -168,6 +252,7 @@ with sync_playwright() as pw:
     s2 = browser.new_context().new_page()
     s2.on("dialog", lambda d: d.accept())
     s2.goto(basis + "/index.html")
+    s2.wait_for_selector("body[data-bereit]", state="attached")
     s2.set_input_files("#sicherung-import", sicherung)
     expect(s2.locator("#form-profil [name=name]")).to_have_value("Ohne Speichern GmbH")
     browser.close()

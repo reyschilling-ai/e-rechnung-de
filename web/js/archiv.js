@@ -3,6 +3,7 @@
 import { centText, datumDe } from './modell.js';
 import { kettePruefen, sha256 } from './protokoll.js';
 import { zipErstellen, zipLesen } from './zip.js';
+import { eingangsbuchCsv, EINGANG_SPALTEN, originalPfad } from './eingang.js';
 
 const cent = (s) => BigInt(String(s).replace('.', '').replace(/^(-?)0+(?=\d)/, '$1'));
 const betragDe = (c) => centText(c).replace('.', ',');
@@ -40,25 +41,14 @@ export function ausgangsbuchCsv(rechnungen) {
   return '﻿' + zeilen.join('\r\n') + '\r\n';
 }
 
-function indexXml({ name, ort, von, bis }) {
-  const x = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  const spalten = SPALTEN.slice(1).map(([n, typ]) => `        <VariableColumn><Name>${n}</Name>${
+function tabelleXml({ url, name, beschreibung, spalten, von, bis, x }) {
+  const [schluessel, ...rest] = spalten;
+  const spaltenXml = rest.map(([n, typ]) => `        <VariableColumn><Name>${n}</Name>${
     typ === 'Numeric' ? '<Numeric><Accuracy>2</Accuracy></Numeric>' : typ === 'Date' ? '<Date><Format>DD.MM.YYYY</Format></Date>' : '<AlphaNumeric/>'}</VariableColumn>`).join('\n');
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE DataSet SYSTEM "gdpdu-01-09-2004.dtd">
-<DataSet>
-  <Version>1.0</Version>
-  <DataSupplier>
-    <Name>${x(name)}</Name>
-    <Location>${x(ort)}</Location>
-    <Comment>Rechnungsausgangsbuch aus e-rechnung-de (https://github.com/reyschilling-ai/e-rechnung-de)</Comment>
-  </DataSupplier>
-  <Media>
-    <Name>Rechnungsausgang ${x(datumDe(von))} bis ${x(datumDe(bis))}</Name>
-    <Table>
-      <URL>rechnungsausgangsbuch.csv</URL>
-      <Name>Rechnungsausgangsbuch</Name>
-      <Description>Ausgangsrechnungen und Stornorechnungen; Beträge von Stornorechnungen negativ</Description>
+  return `    <Table>
+      <URL>${url}</URL>
+      <Name>${name}</Name>
+      <Description>${beschreibung}</Description>
       <Validity><Range><From>${x(datumDe(von))}</From><To>${x(datumDe(bis))}</To></Range></Validity>
       <UTF8/>
       <DecimalSymbol>,</DecimalSymbol>
@@ -68,24 +58,47 @@ function indexXml({ name, ort, von, bis }) {
         <ColumnDelimiter>;</ColumnDelimiter>
         <RecordDelimiter>&#13;&#10;</RecordDelimiter>
         <TextEncapsulator>"</TextEncapsulator>
-        <VariablePrimaryKey><Name>Rechnungsnummer</Name><AlphaNumeric/></VariablePrimaryKey>
-${spalten}
+        <VariablePrimaryKey><Name>${schluessel[0]}</Name><AlphaNumeric/></VariablePrimaryKey>
+${spaltenXml}
       </VariableLength>
-    </Table>
+    </Table>`;
+}
+
+function indexXml({ name, ort, von, bis, mitAusgang, mitEingang }) {
+  const x = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const tabellen = [];
+  if (mitAusgang) tabellen.push(tabelleXml({ url: 'rechnungsausgangsbuch.csv', name: 'Rechnungsausgangsbuch', spalten: SPALTEN, von, bis, x,
+    beschreibung: 'Ausgangsrechnungen und Stornorechnungen; Beträge von Stornorechnungen negativ' }));
+  if (mitEingang) tabellen.push(tabelleXml({ url: 'rechnungseingangsbuch.csv', name: 'Rechnungseingangsbuch', spalten: EINGANG_SPALTEN, von, bis, x,
+    beschreibung: 'Eingangsrechnungen und Gutschriften nach Eingangsdatum; Beträge von Gutschriften negativ; Originaldateien im Ordner eingang/' }));
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE DataSet SYSTEM "gdpdu-01-09-2004.dtd">
+<DataSet>
+  <Version>1.0</Version>
+  <DataSupplier>
+    <Name>${x(name)}</Name>
+    <Location>${x(ort)}</Location>
+    <Comment>Rechnungsbücher aus e-rechnung-de (https://github.com/reyschilling-ai/e-rechnung-de)</Comment>
+  </DataSupplier>
+  <Media>
+    <Name>Rechnungen ${x(datumDe(von))} bis ${x(datumDe(bis))}</Name>
+${tabellen.join('\n')}
   </Media>
 </DataSet>
 `;
 }
 
-function liesmich({ titel, von, bis, anzahl, kette, jetzt }) {
+function liesmich({ titel, bereich, von, bis, anzahl, anzahlEingang, kette, jetzt }) {
   return `${titel}
-Zeitraum: ${datumDe(von)} bis ${datumDe(bis)}
+${bereich ? `Geschäftsbereich: ${bereich}\n` : ''}Zeitraum: ${datumDe(von)} bis ${datumDe(bis)}
 Erstellt: ${jetzt}
-Rechnungen und Stornorechnungen: ${anzahl}
+Ausgangsrechnungen und Stornorechnungen: ${anzahl}
+Eingangsrechnungen und Gutschriften: ${anzahlEingang}
 
 Inhalt
-- rechnungen/: jede Rechnung als PDF (bei E-Rechnungen ZUGFeRD mit eingebetteter XRechnung) und als XRechnung-XML
-- rechnungsausgangsbuch.csv mit index.xml: Liste aller Belege im Zeitraum, maschinell auswertbar (Beschreibungsstandard der Finanzverwaltung)
+- rechnungen/: jede Ausgangsrechnung als PDF (bei E-Rechnungen ZUGFeRD mit eingebetteter XRechnung) und als XRechnung-XML
+- eingang/: jede Eingangsrechnung als unveränderte Originaldatei, so wie sie eingegangen ist
+- rechnungsausgangsbuch.csv, rechnungseingangsbuch.csv mit index.xml: Listen aller Belege im Zeitraum, maschinell auswertbar (Beschreibungsstandard der Finanzverwaltung)
 - protokoll.json: vollständiges Änderungsprotokoll mit SHA-256-Prüfsummenkette (${kette.anzahl} Einträge, Kette ${kette.ok ? 'intakt' : 'FEHLERHAFT'})
 - pruefsummen.sha256: SHA-256-Prüfsumme jeder Datei in diesem Paket
 
@@ -106,7 +119,7 @@ hängt auch davon ab, wo und wie Sie diese Pakete aufbewahren. Beschreiben Sie d
  * @param rechnungen  Rechnungen des Zeitraums (mit pdf, xml)
  * @param protokoll   alle Protokolleinträge
  */
-export async function archivErstellen({ rechnungen, protokoll, profil, von, bis, titel, jetzt = new Date() }) {
+export async function archivErstellen({ rechnungen, eingaenge = [], protokoll, profil, bereich = '', von, bis, titel, jetzt = new Date() }) {
   const kette = await kettePruefen(protokoll);
   const dateien = [];
   for (const r of [...rechnungen].sort((a, b) => a.nummer.localeCompare(b.nummer))) {
@@ -114,10 +127,15 @@ export async function archivErstellen({ rechnungen, protokoll, profil, von, bis,
     if (r.pdf) dateien.push({ name: `${basis}.pdf`, daten: new Uint8Array(r.pdf) });
     if (r.xml) dateien.push({ name: `${basis}.xml`, daten: r.xml });
   }
-  dateien.push({ name: 'rechnungsausgangsbuch.csv', daten: ausgangsbuchCsv(rechnungen) });
-  dateien.push({ name: 'index.xml', daten: indexXml({ name: profil.name, ort: [profil.plz, profil.ort].filter(Boolean).join(' '), von, bis }) });
+  for (const e of [...eingaenge].sort((a, b) => a.belegnummer.localeCompare(b.belegnummer))) {
+    dateien.push({ name: originalPfad(e), daten: new Uint8Array(e.datei) });
+  }
+  if (rechnungen.length) dateien.push({ name: 'rechnungsausgangsbuch.csv', daten: ausgangsbuchCsv(rechnungen) });
+  if (eingaenge.length) dateien.push({ name: 'rechnungseingangsbuch.csv', daten: eingangsbuchCsv(eingaenge) });
+  dateien.push({ name: 'index.xml', daten: indexXml({ name: profil.name, ort: [profil.plz, profil.ort].filter(Boolean).join(' '), von, bis,
+    mitAusgang: rechnungen.length > 0, mitEingang: eingaenge.length > 0 }) });
   dateien.push({ name: 'protokoll.json', daten: JSON.stringify({ format: 'e-rechnung-de-protokoll', version: 1, pruefung: kette, eintraege: [...protokoll].sort((a, b) => a.nr - b.nr) }, null, 1) });
-  dateien.push({ name: 'LIESMICH.txt', daten: liesmich({ titel, von, bis, anzahl: rechnungen.length, kette, jetzt: jetzt.toISOString() }) });
+  dateien.push({ name: 'LIESMICH.txt', daten: liesmich({ titel, bereich, von, bis, anzahl: rechnungen.length, anzahlEingang: eingaenge.length, kette, jetzt: jetzt.toISOString() }) });
   const enc = new TextEncoder();
   const summen = [];
   for (const d of dateien) {
@@ -130,7 +148,7 @@ export async function archivErstellen({ rechnungen, protokoll, profil, von, bis,
 }
 
 export async function archivPruefen(bytes) {
-  const ergebnis = { ok: true, meldungen: [], rechnungen: 0 };
+  const ergebnis = { ok: true, meldungen: [], rechnungen: 0, eingaenge: 0 };
   const fehler = (m) => { ergebnis.ok = false; ergebnis.meldungen.push(m); };
   let dateien;
   try { dateien = await zipLesen(bytes); } catch (e) { fehler(e.message); return ergebnis; }
@@ -149,6 +167,7 @@ export async function archivPruefen(bytes) {
     if (name !== 'pruefsummen.sha256' && !erwartet.has(name)) fehler(`Unbekannte zusätzliche Datei: ${name}`);
   }
   ergebnis.rechnungen = [...erwartet.keys()].filter((n) => n.startsWith('rechnungen/') && n.endsWith('.pdf')).length;
+  ergebnis.eingaenge = [...erwartet.keys()].filter((n) => n.startsWith('eingang/')).length;
   const prot = dateien.get('protokoll.json');
   if (prot) {
     const p = JSON.parse(new TextDecoder().decode(prot));
@@ -163,6 +182,14 @@ export async function archivPruefen(bytes) {
       if (!eintrag) { fehler(`${name}: im Protokoll nicht als erstellt verzeichnet`); continue; }
       const soll = m[2] === 'pdf' ? eintrag.sha256Pdf : eintrag.sha256Xml;
       if (soll && soll !== await sha256(d)) fehler(`${name}: weicht von der beim Erstellen protokollierten Fassung ab`);
+    }
+    // Originale der Eingangsrechnungen gegen die beim Erfassen protokollierte Prüfsumme
+    const erfasst = new Map((p.eintraege || []).filter((e) => e.aktion === 'Eingangsrechnung erfasst').map((e) => [originalPfad(e.daten), e.daten]));
+    for (const [name, d] of dateien) {
+      if (!name.startsWith('eingang/')) continue;
+      const eintrag = erfasst.get(name);
+      if (!eintrag) { fehler(`${name}: im Protokoll nicht als erfasst verzeichnet`); continue; }
+      if (eintrag.sha256 !== await sha256(d)) fehler(`${name}: weicht vom eingegangenen Original ab`);
     }
     ergebnis.protokollEintraege = kette.anzahl;
   } else fehler('protokoll.json fehlt');

@@ -15,6 +15,9 @@ python -m http.server 8000   # dann http://localhost:8000 öffnen
 | `js/cii.js` | XRechnung 3.0 (CII) erzeugen und einlesen |
 | `js/pruefung.js` | offizielle Prüfregeln mit fontoxpath ausführen |
 | `js/pdf.js` | Rechnung als PDF/A-3b, optional mit eingebetteter XRechnung (ZUGFeRD, Profil XRECHNUNG) |
+| `js/eingang.js` | Eingangsrechnungen: XRechnung (CII/UBL) lesen, XML aus ZUGFeRD-PDF holen, Eingangsbuch |
+| `js/protokoll.js` | Protokoll mit Prüfsummenkette, eine Kette je Geschäftsbereich |
+| `js/archiv.js` | Archivpakete und Export für die Betriebsprüfung, Paketprüfung |
 | `js/speicher.js` | IndexedDB, Sicherung |
 | `js/app.js` | Oberfläche |
 | `regeln/regeln.json` | Prüfregeln, erzeugt mit `regeln/extract_rules.py` aus der KoSIT-Konfiguration |
