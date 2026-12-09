@@ -8,7 +8,8 @@ import { archivErstellen, archivPruefen } from './archiv.js';
 // ---------------- Hilfen ----------------
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const heute = () => new Date().toISOString().slice(0, 10);
+// Heutiges Datum in der Ortszeit des Geräts (nicht UTC, sonst gilt bis 1 bzw. 2 Uhr nachts noch der Vortag)
+const heute = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const cent = (s) => BigInt(String(s).replace('.', '').replace(/^(-?)0+(?=\d)/, '$1'));
 
@@ -361,6 +362,11 @@ async function erstellen() {
     const p = await pruefen();
     if (!p) return;
     const { r, xml, hinweise, L } = p;
+    // Rechnungen werden festgeschrieben: ein Rechnungsdatum, das nicht heute ist, vorher bestätigen lassen
+    if (r.datum !== heute() && !confirm(`Das Rechnungsdatum ist der ${datumDe(r.datum)}, nicht heute (${datumDe(heute())}).\n\nAls Rechnungsdatum gilt der Tag der Ausstellung. Die Rechnung wird nach dem Erstellen festgeschrieben und lässt sich nicht mehr ändern.\n\nTrotzdem mit diesem Datum erstellen?`)) {
+      formR.datum.focus();
+      return;
+    }
     let kundeId = $('#kunde-auswahl').value || null;
     if ($('#kunde-merken').checked) {
       const alt = zustand.kunden.find((k) => k.id === kundeId) || zustand.kunden.find((k) => k.name === r.kaeufer.name);
@@ -1020,6 +1026,8 @@ async function start() {
   kundenAuswahlFuellen();
   profilFuellen();
   const entwurf = await db.einstellung(schl('entwurf'));
+  // Ein Entwurf von gestern oder früher bekommt das heutige Rechnungsdatum
+  if (entwurf?.datum && entwurf.datum < heute()) entwurf.datum = heute();
   formularFuellen(entwurf || {});
   formR.nummer.dataset.vorschlag = nummerVorschlag();
 

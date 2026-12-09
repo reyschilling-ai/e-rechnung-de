@@ -45,6 +45,15 @@ with sync_playwright() as pw:
     z2.locator("[name=einzelpreis]").fill("85,50")
     expect(seite.locator("#summen")).to_contain_text("985,50 €")
 
+    # Entwurf mit altem Rechnungsdatum: nach dem Neuladen gilt das heutige Datum
+    heute = seite.evaluate("new Date().toLocaleDateString('sv')")
+    r.locator("[name=datum]").fill("2026-11-25")
+    seite.wait_for_timeout(1200)
+    seite.reload()
+    seite.wait_for_selector("body[data-bereit]", state="attached")
+    expect(r.locator("[name=datum]")).to_have_value(heute)
+    expect(seite.locator("#summen")).to_contain_text("985,50 €")
+
     # 1. Versuch ohne Käufer-E-Mail -> Pflichtangabe gemeldet
     seite.click("#erstellen")
     expect(seite.locator("#pruefliste")).to_contain_text("E-Mail-Adresse für den Rechnungseingang")
