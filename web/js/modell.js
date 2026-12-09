@@ -178,6 +178,23 @@ export function hinweiseFuer(r) {
   return h;
 }
 
+// Englische Fassung der Standardtexte für zweisprachige Rechnungen (null = kein Standardtext)
+export function hinweisEn(h, r) {
+  if (h === HINWEIS_KLEINUNTERNEHMER) return 'As a small business within the meaning of Section 19(1) of the German VAT Act (UStG), no VAT is charged.';
+  if (h === HINWEIS_REVERSE_CHARGE) return 'Reverse charge: VAT to be accounted for by the recipient (Article 196 of Council Directive 2006/112/EC).';
+  if (r?.typ === 'storno' && r.bezug?.nummer && h.startsWith('Stornorechnung zur Rechnung')) {
+    return `Cancellation invoice for invoice ${r.bezug.nummer}${r.bezug.datum ? ` dated ${datumDe(r.bezug.datum)}` : ''}. The invoice is hereby cancelled in full.`;
+  }
+  return null;
+}
+
+export function zahlungsbedingungenEn(r) {
+  if (r.typ === 'storno') return 'The amount will be refunded or offset against open receivables.';
+  if (r.zahlungsbedingungen) return null;
+  if (r.zielTage !== undefined && r.zielTage !== '' && r.zielTage !== null && Number(r.zielTage) !== 0) return `Payable within ${r.zielTage} days without deduction.`;
+  return 'Payable immediately without deduction.';
+}
+
 export function zahlungsbedingungen(r) {
   if (r.typ === 'storno') return 'Der Betrag wird erstattet oder mit offenen Forderungen verrechnet.';
   if (r.zahlungsbedingungen) return r.zahlungsbedingungen;

@@ -38,3 +38,13 @@ test('lange Rechnung bricht auf mehrere Seiten um', async () => {
   const geladen = await PDFLib.PDFDocument.load(pdf);
   assert.ok(geladen.getPageCount() >= 2);
 });
+
+test('zweisprachige Rechnung (Deutsch und Englisch)', async () => {
+  for (const [name, basis] of [['reverse_charge', BEISPIELE.reverse_charge || BEISPIELE.regelbesteuert], ['storno', STORNO]]) {
+    const r = { ...structuredClone(basis), sprache: 'de-en' };
+    const pdf = await pdfErzeugen({ PDFLib, fontkit }, r, { ...opt, xml: erzeugen(r) });
+    fs.writeFileSync(path.join(ziel, `zugferd_zweisprachig_${name}.pdf`), pdf);
+    const geladen = await PDFLib.PDFDocument.load(pdf);
+    assert.match(geladen.getTitle(), r.typ === 'storno' ? /^Stornorechnung \/ Cancellation invoice / : /^Rechnung \/ Invoice /);
+  }
+});

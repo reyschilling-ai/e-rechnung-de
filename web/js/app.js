@@ -176,7 +176,7 @@ function rechnungAusFormular() {
       land: (w['k.land'] || 'DE').toUpperCase(), email: w['k.email'], ustId: w['k.ustId'] },
     iban: p.iban, bic: p.bic, kontoinhaber: p.kontoinhaber,
     hinweise: (w.hinweisText || '').split(/\n+/).map((s) => s.trim()).filter(Boolean),
-    anschreiben: w.anschreiben, schlusstext: w.schlusstext,
+    anschreiben: w.anschreiben, schlusstext: w.schlusstext, sprache: w.sprache || 'de',
     positionen: positionenLesen().map((x) => ({ ...x, steuerfall })),
     _steuerfall: steuerfall,
   };
@@ -220,7 +220,7 @@ function formularFuellen(e = {}) {
     nummer: e.nummer || nummerVorschlag(), datum: e.datum || heute(), zielTage: e.zielTage ?? p.zielTage ?? '14',
     leistungsdatum: e.leistungsdatum ?? '', zeitraumVon: e.zeitraumVon ?? '', zeitraumBis: e.zeitraumBis ?? '',
     kaeuferreferenz: e.kaeuferreferenz ?? '', bestellnummer: e.bestellnummer ?? '',
-    steuerfall: e.steuerfall || p.steuerfall || 'regulaer',
+    steuerfall: e.steuerfall || p.steuerfall || 'regulaer', sprache: e.sprache || ((e['k.land'] || 'DE') !== 'DE' ? 'de-en' : 'de'),
     'k.name': e['k.name'] ?? '', 'k.strasse': e['k.strasse'] ?? '', 'k.zusatz': e['k.zusatz'] ?? '', 'k.plz': e['k.plz'] ?? '',
     'k.ort': e['k.ort'] ?? '', 'k.land': e['k.land'] || 'DE', 'k.email': e['k.email'] ?? '', 'k.ustId': e['k.ustId'] ?? '',
     anschreiben: e.anschreiben ?? '', hinweisText: e.hinweisText ?? '', schlusstext: e.schlusstext ?? (p.schlusstext || ''),
@@ -247,6 +247,7 @@ function kundeInFormular(k) {
   formSetzen(formR, { 'k.name': k.name, 'k.strasse': k.strasse, 'k.zusatz': k.zusatz, 'k.plz': k.plz, 'k.ort': k.ort,
     'k.land': k.land || 'DE', 'k.email': k.email, 'k.ustId': k.ustId, kaeuferreferenz: k.kaeuferreferenz || '' });
   if (k.ustId && (k.land || 'DE') !== 'DE' && formR.steuerfall.value === 'regulaer') formR.steuerfall.value = 'reverse_charge';
+  formR.sprache.value = (k.land || 'DE') !== 'DE' ? 'de-en' : 'de';
   aktualisiere();
 }
 
@@ -506,7 +507,7 @@ async function listenAktion(aktion, id) {
       'k.name': k.name, 'k.strasse': k.strasse, 'k.zusatz': k.zusatz, 'k.plz': k.plz, 'k.ort': k.ort, 'k.land': k.land, 'k.email': k.email, 'k.ustId': k.ustId,
       kundeId: r.kundeId || '', kaeuferreferenz: d.kaeuferreferenz, bestellnummer: '', steuerfall: r.steuerfall || d.positionen[0]?.steuerfall,
       zielTage: d.zielTage, anschreiben: d.anschreiben, hinweisText: (d.hinweise || []).join('\n'), schlusstext: d.schlusstext,
-      positionen: d.positionen, format: r.format,
+      sprache: d.sprache, positionen: d.positionen, format: r.format,
     });
     zeigeTab('rechnung');
     meldung(`Kopie von ${r.nummer} angelegt. Bitte Leistungsdatum prüfen.`);
@@ -1059,6 +1060,8 @@ async function start() {
     archivHerunterladen({ von: `${j}-01-01`, bis: `${j}-12-31`, titel: `Export für die Betriebsprüfung ${j}`, datei: `Betriebspruefung_Rechnungen_${bereichSlug()}${j}.zip` });
   });
   $('#protokoll-zeigen').addEventListener('click', protokollZeigen);
+
+  formR.elements['k.land'].addEventListener('change', (e) => { formR.sprache.value = (e.target.value || 'DE').toUpperCase() !== 'DE' ? 'de-en' : 'de'; });
 
   // Eingangsrechnungen
   $('#eingang-datei').addEventListener('change', (e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) eingangDateien(f); });

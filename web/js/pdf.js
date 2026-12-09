@@ -1,7 +1,7 @@
 // Sichtbare Rechnung als PDF/A-3b. Mit XML wird daraus eine ZUGFeRD-Rechnung (Profil XRECHNUNG).
 // Bibliotheken werden übergeben, damit derselbe Code im Browser und in Node-Tests läuft.
 
-import { berechnen, centText, datumDe, euro, EINHEITEN, faelligAm, hinweiseFuer, zahlDe, zahlungsbedingungen, STEUERFAELLE } from './modell.js';
+import { berechnen, centText, datumDe, euro, EINHEITEN, faelligAm, hinweiseFuer, hinweisEn, zahlDe, zahlungsbedingungen, zahlungsbedingungenEn, STEUERFAELLE } from './modell.js';
 
 const MM = 72 / 25.4;
 const A4 = [210 * MM, 297 * MM];
@@ -118,6 +118,8 @@ export async function pdfErzeugen(libs, r, opt) {
   const v = r.verkaeufer, k = r.kaeufer;
   const farbe = (c) => rgb(...c);
   const mitSteuerSpalte = b.steuern.length > 1 || b.steuern.some((g) => g.kategorie === 'S');
+  const zwei = r.sprache === 'de-en'; // zweisprachig Deutsch/Englisch
+  const de_en = (de, en) => (zwei ? `${de} / ${en}` : de);
 
   let logo = null;
   if (opt.logo?.bytes) {
@@ -155,31 +157,31 @@ export async function pdfErzeugen(libs, r, opt) {
   const absender = [v.name, v.strasse, `${v.plz} ${v.ort}`].filter(Boolean).join(' · ');
   text(absender, RAND_L, feldOben - 12 * MM, { groesse: 7, f: FARBE_GRAU });
   let ya = feldOben - 17.7 * MM - 4 * MM;
-  const anschrift = [k.name, k.kontaktName ? `z. Hd. ${k.kontaktName}` : null, k.strasse, k.zusatz,
+  const anschrift = [k.name, k.kontaktName ? `${de_en('z. Hd.', 'Attn.')} ${k.kontaktName}` : null, k.strasse, k.zusatz,
     `${(k.land && k.land !== 'DE') ? k.land + '-' : ''}${k.plz} ${k.ort}`].filter(Boolean);
   for (const z of anschrift) { text(z, RAND_L, ya, { groesse: 10.5 }); ya -= 5 * MM; }
 
   // Informationsblock rechts
   const info = [
-    [r.typ === 'storno' ? 'Stornonummer' : 'Rechnungsnummer', r.nummer],
-    r.typ === 'storno' && r.bezug ? ['Zur Rechnung', `${r.bezug.nummer}${r.bezug.datum ? ' vom ' + datumDe(r.bezug.datum) : ''}`] : null,
-    [r.typ === 'storno' ? 'Datum' : 'Rechnungsdatum', datumDe(r.datum)],
-    r.leistungsdatum ? ['Leistungsdatum', datumDe(r.leistungsdatum)] : null,
-    (r.zeitraumVon && r.zeitraumBis) ? ['Leistungszeitraum', `${datumDe(r.zeitraumVon)} – ${datumDe(r.zeitraumBis)}`] : null,
-    r.kaeuferreferenz ? ['Ihre Referenz', r.kaeuferreferenz] : null,
-    r.bestellnummer ? ['Bestellnummer', r.bestellnummer] : null,
-    k.ustId ? ['Ihre USt-IdNr.', k.ustId] : null,
+    [r.typ === 'storno' ? 'Stornonummer' : 'Rechnungsnummer', r.nummer, r.typ === 'storno' ? 'Cancellation no.' : 'Invoice no.'],
+    r.typ === 'storno' && r.bezug ? ['Zur Rechnung', `${r.bezug.nummer}${r.bezug.datum ? ' vom ' + datumDe(r.bezug.datum) : ''}`, 'For invoice'] : null,
+    [r.typ === 'storno' ? 'Datum' : 'Rechnungsdatum', datumDe(r.datum), r.typ === 'storno' ? 'Date' : 'Invoice date'],
+    r.leistungsdatum ? ['Leistungsdatum', datumDe(r.leistungsdatum), 'Date of supply'] : null,
+    (r.zeitraumVon && r.zeitraumBis) ? ['Leistungszeitraum', `${datumDe(r.zeitraumVon)} – ${datumDe(r.zeitraumBis)}`, 'Period of supply'] : null,
+    r.kaeuferreferenz ? ['Ihre Referenz', r.kaeuferreferenz, 'Your reference'] : null,
+    r.bestellnummer ? ['Bestellnummer', r.bestellnummer, 'Order no.'] : null,
+    k.ustId ? ['Ihre USt-IdNr.', k.ustId, 'Your VAT ID'] : null,
   ].filter(Boolean);
   let yi = feldOben - 2 * MM;
   const xInfo = 125 * MM;
-  for (const [l, w] of info) {
+  for (const [l, w, en] of info) {
     text(l, xInfo, yi, { groesse: 8, f: FARBE_GRAU });
     text(w, A4[0] - RAND_R, yi, { groesse: 9, rechts: true });
-    yi -= 5 * MM;
+    if (zwei) { text(en, xInfo, yi - 3 * MM, { groesse: 6.5, f: FARBE_GRAU }); yi -= 7.5 * MM; } else yi -= 5 * MM;
   }
 
   y = Math.min(ya, yi) - 12 * MM;
-  text(`${r.typ === 'storno' ? 'Stornorechnung' : 'Rechnung'} ${r.nummer}`, RAND_L, y, { font: fett, groesse: 15 });
+  text(`${r.typ === 'storno' ? de_en('Stornorechnung', 'Cancellation invoice') : de_en('Rechnung', 'Invoice')} ${r.nummer}`, RAND_L, y, { font: fett, groesse: 15 });
   y -= 10 * MM;
   if (r.anschreiben) {
     for (const z of umbrechen(r.anschreiben, normal, 9.5, BREITE)) { text(z, RAND_L, y); y -= 4.6 * MM; }
@@ -194,12 +196,17 @@ export async function pdfErzeugen(libs, r, opt) {
   };
   const bezBreite = sp.menge - 20 * MM - sp.bez;
   const tabellenKopf = () => {
-    text('Pos.', sp.pos, y, { font: fett, groesse: 8, f: FARBE_GRAU });
-    text('Leistung', sp.bez, y, { font: fett, groesse: 8, f: FARBE_GRAU });
-    text('Menge', sp.menge, y, { font: fett, groesse: 8, f: FARBE_GRAU, rechts: true });
-    text('Einzelpreis', sp.preis, y, { font: fett, groesse: 8, f: FARBE_GRAU, rechts: true });
-    if (mitSteuerSpalte) text('USt.', sp.ust, y, { font: fett, groesse: 8, f: FARBE_GRAU, rechts: true });
-    text('Betrag', sp.gesamt, y, { font: fett, groesse: 8, f: FARBE_GRAU, rechts: true });
+    const kopf = (de, en, x, rechts = false) => {
+      text(de, x, y, { font: fett, groesse: 8, f: FARBE_GRAU, rechts });
+      if (zwei) text(en, x, y - 3 * MM, { groesse: 6.5, f: FARBE_GRAU, rechts });
+    };
+    kopf('Pos.', 'Item', sp.pos);
+    kopf('Leistung', 'Description', sp.bez);
+    kopf('Menge', 'Qty', sp.menge, true);
+    kopf('Einzelpreis', 'Unit price', sp.preis, true);
+    if (mitSteuerSpalte) kopf('USt.', 'VAT', sp.ust, true);
+    kopf('Betrag', 'Amount', sp.gesamt, true);
+    if (zwei) y -= 3 * MM;
     y -= 2.5 * MM; linie(y, RAND_L, A4[0] - RAND_R, FARBE_TEXT, 0.8); y -= 5 * MM;
   };
   const platz = (h) => { if (y - h < FUSS_H + 12 * MM) { neueSeite(); y -= 5 * MM; tabellenKopf(); } };
@@ -226,19 +233,20 @@ export async function pdfErzeugen(libs, r, opt) {
   platz(12 * MM + b.steuern.length * 5 * MM);
   y -= 0.5 * MM;
   const xl = RAND_L + 95 * MM;
-  const summe = (l, w, fettDruck = false) => {
+  const summe = (l, w, fettDruck = false, en = '') => {
     text(l, xl, y, { font: fettDruck ? fett : normal, groesse: fettDruck ? 10.5 : 9.5 });
     text(w, sp.gesamt, y, { font: fettDruck ? fett : normal, groesse: fettDruck ? 10.5 : 9.5, rechts: true });
+    if (zwei && en) { text(en, xl, y - 3.3 * MM, { groesse: 7, f: FARBE_GRAU }); y -= 3 * MM; }
     y -= 5.2 * MM;
   };
   const nurSteuerfrei = b.steuern.every((g) => g.kategorie !== 'S');
-  if (!nurSteuerfrei) summe('Summe netto', euro(b.netto, r.waehrung));
+  if (!nurSteuerfrei) summe('Summe netto', euro(b.netto, r.waehrung), false, 'Net total');
   for (const g of b.steuern) {
-    if (g.kategorie === 'S') summe(`Umsatzsteuer ${zahlDe(g.satz)} % auf ${euro(g.basis, r.waehrung)}`, euro(g.steuer, r.waehrung));
+    if (g.kategorie === 'S') summe(`Umsatzsteuer ${zahlDe(g.satz)} % auf ${euro(g.basis, r.waehrung)}`, euro(g.steuer, r.waehrung), false, `VAT ${zahlDe(g.satz)} % on ${euro(g.basis, r.waehrung)}`);
   }
   linie(y + 3.2 * MM, xl, A4[0] - RAND_R, FARBE_TEXT, 0.8);
   y -= 0.8 * MM;
-  summe(r.typ === 'storno' ? 'Stornobetrag' : 'Rechnungsbetrag', euro(b.brutto, r.waehrung), true);
+  summe(r.typ === 'storno' ? 'Stornobetrag' : 'Rechnungsbetrag', euro(b.brutto, r.waehrung), true, r.typ === 'storno' ? 'Cancellation amount' : 'Invoice total');
   y -= 4 * MM;
 
   // ---------- Hinweise und Zahlung ----------
@@ -248,13 +256,17 @@ export async function pdfErzeugen(libs, r, opt) {
     }
     y -= 1.5 * MM;
   };
-  for (const h of hinweiseFuer(r)) absatz(h);
+  // zweisprachig: englische Fassung direkt unter dem deutschen Absatz, in Grau
+  const absatzEn = (s) => { if (zwei && s) { y += 1 * MM; absatz(s, { groesse: 8.5, f: FARBE_GRAU }); } };
+  for (const h of hinweiseFuer(r)) { absatz(h); absatzEn(hinweisEn(h, r)); }
   const faellig = faelligAm(r);
   absatz(zahlungsbedingungen(r) + (faellig ? ` Fällig am ${datumDe(faellig)}.` : ''));
+  const zbEn = zahlungsbedingungenEn(r);
+  absatzEn(zbEn && zbEn + (faellig ? ` Due on ${datumDe(faellig)}.` : ''));
   if (r.iban && r.typ !== 'storno') {
-    absatz(`Bitte überweisen Sie den Betrag unter Angabe der Rechnungsnummer ${r.nummer} auf folgendes Konto: ` +
-      `${r.kontoinhaber || v.name}, IBAN ${String(r.iban).replace(/\s/g, '').replace(/(.{4})/g, '$1 ').trim()}` +
-      (r.bic ? `, BIC ${r.bic}` : '') + '.');
+    const konto = `${r.kontoinhaber || v.name}, IBAN ${String(r.iban).replace(/\s/g, '').replace(/(.{4})/g, '$1 ').trim()}` + (r.bic ? `, BIC ${r.bic}` : '');
+    absatz(`Bitte überweisen Sie den Betrag unter Angabe der Rechnungsnummer ${r.nummer} auf folgendes Konto: ${konto}.`);
+    absatzEn(`Please transfer the amount quoting invoice number ${r.nummer} to the following account: ${konto}.`);
   }
   if (r.schlusstext) absatz(r.schlusstext);
 
@@ -262,7 +274,7 @@ export async function pdfErzeugen(libs, r, opt) {
   const spalten = [
     [v.name, v.strasse, `${v.plz} ${v.ort}`],
     [v.telefon ? `Tel. ${v.telefon}` : null, v.email, v.web].filter(Boolean),
-    [v.steuernummer ? `Steuernummer ${v.steuernummer}` : null, v.ustId ? `USt-IdNr. ${v.ustId}` : null,
+    [v.steuernummer ? `${de_en('Steuernummer', 'Tax no.')} ${v.steuernummer}` : null, v.ustId ? `${de_en('USt-IdNr.', 'VAT ID')} ${v.ustId}` : null,
       r.iban ? `IBAN ${String(r.iban).replace(/\s/g, '').replace(/(.{4})/g, '$1 ').trim()}` : null].filter(Boolean),
   ];
   seiten.forEach((s, i) => {
@@ -273,11 +285,11 @@ export async function pdfErzeugen(libs, r, opt) {
       let yf = FUSS_H - 5 * MM;
       for (const z of zeilen) { text(z, RAND_L + j * breite, yf, { groesse: 7, f: FARBE_GRAU }); yf -= 3.4 * MM; }
     });
-    if (seiten.length > 1) text(`Seite ${i + 1} von ${seiten.length}`, A4[0] - RAND_R, 6 * MM, { groesse: 7, f: FARBE_GRAU, rechts: true });
+    if (seiten.length > 1) text(`${de_en(`Seite ${i + 1} von ${seiten.length}`, `Page ${i + 1} of ${seiten.length}`)}`, A4[0] - RAND_R, 6 * MM, { groesse: 7, f: FARBE_GRAU, rechts: true });
   });
 
   // ---------- PDF/A-3 ----------
-  const titel = `${r.typ === 'storno' ? 'Stornorechnung' : 'Rechnung'} ${r.nummer}`;
+  const titel = `${r.typ === 'storno' ? de_en('Stornorechnung', 'Cancellation invoice') : de_en('Rechnung', 'Invoice')} ${r.nummer}`;
   const producer = 'e-rechnung-de (pdf-lib)';
   const creator = 'e-rechnung-de';
   const datumIso = jetzt.toISOString().replace(/\.\d{3}Z$/, 'Z');
