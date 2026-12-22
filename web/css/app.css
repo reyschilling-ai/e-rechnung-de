@@ -191,6 +191,15 @@ input[aria-invalid="true"] { border-color: var(--schlecht); background: var(--sc
 .bereich-liste { list-style: none; padding: 0; margin: 8px 0; }
 .bereich-liste li { padding: 6px 0; border-bottom: 1px solid var(--linie); display: flex; justify-content: space-between; gap: 8px; }
 .bereich-liste li.aktiv strong::after { content: " · aktiv"; font-weight: 400; color: var(--text-leise); }
+.produkt-liste { list-style: none; padding: 0; margin: 8px 0; }
+.produkt-liste li { padding: 6px 0; border-bottom: 1px solid var(--linie); display: flex; flex-direction: column; gap: 2px; }
+.produkt-liste .knopf-text { align-self: flex-start; text-align: left; padding: 0; font-weight: 600; font-size: .95rem; color: var(--text); }
+#produkte .karte-kopf { flex-wrap: nowrap; }
+#produkte #produkt-neu { width: auto; flex: none; padding: 6px 12px; }
+#form-produkt { border-top: 1px solid var(--linie); padding-top: 10px; margin-top: 6px; }
+.vies { background: #fbfaf7; border: 1px solid var(--linie); border-radius: var(--radius); padding: 10px 12px; margin: 4px 0 10px; }
+.vies .knopfreihe { align-items: center; }
+.fehlertext { color: var(--schlecht); }
 
 /* ---------- Eingang ---------- */
 .ablage { display: block; border: 2px dashed #b9c9cf; border-radius: var(--radius); padding: 18px; margin: 12px 0; text-align: center; cursor: pointer; background: #fbfaf7; }

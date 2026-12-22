@@ -9,7 +9,9 @@ Die einfachste Variante braucht keine Installation. Sie tragen Ihre Daten einmal
 - **E-Rechnung:** ZUGFeRD-PDF (PDF/A-3) mit eingebetteter XRechnung 3.0
 - **Nur PDF:** eine normale Rechnung als PDF/A, etwa für Privatkunden
 - **Rechnungsliste** mit Status offen, überfällig oder bezahlt und erfassten Zahlungseingängen
-- **Kundenliste**, Logo, fortlaufende Rechnungsnummern
+- **Kundenliste**, Logo, fortlaufende Rechnungsnummern, auf Wunsch mit dem Jahr des Rechnungsdatums (`{JJJJ}` im Präfix)
+- **Produkte und Leistungen** mit Preis und Steuersatz speichern und beim Schreiben auswählen
+- **USt-IdNr. prüfen:** Formatprüfung für alle EU-Länder, Absprung zu VIES und Vermerk von Ergebnis und Abfragenummer im Protokoll
 - **Eine frühere XRechnung einlesen** und als Vorlage nutzen
 - **Eingangsrechnungen** erfassen: XRechnung (CII und UBL), ZUGFeRD/Factur-X-PDF, PDF oder Foto. Rechnungsdaten aus E-Rechnungen werden ausgelesen und lesbar angezeigt
 - **Mehrere Geschäftsbereiche**, z. B. freiberuflich und gewerblich mit getrennten Steuernummern, Nummernkreisen und Archiven

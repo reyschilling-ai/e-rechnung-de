@@ -41,6 +41,7 @@ Sind mehrere Geschäftsbereiche angelegt, führt die Anwendung für jeden Bereic
 2. Die Rechnung wird im passenden Geschäftsbereich unter „Rechnung schreiben“ erfasst. Die Rechnungsnummer vergibt die Anwendung fortlaufend nach dem Nummernkreis des Bereichs.
 3. Vor der Ausgabe prüft die Anwendung die Pflichtangaben nach § 14 UStG und bei E-Rechnungen die offiziellen Prüfregeln. Bei Fehlern wird keine Rechnung erzeugt.
 4. Mit „Prüfen und PDF erstellen“ entsteht die Rechnung: bei Unternehmenskunden als E-Rechnung (ZUGFeRD-PDF mit eingebetteter XRechnung), bei Privatkunden als PDF.
+   Bei Reverse Charge wird die USt-IdNr. des Kunden vorher in VIES bestätigt (unter „Kunden“ mit „In VIES prüfen“). Ergebnis, Datum und Abfragenummer stehen beim Kunden und im Protokoll. [Ggf.: Die Bestätigung von VIES wird zusätzlich als PDF abgelegt unter …]
 5. Die Rechnung wird [per E-Mail an die Rechnungsadresse des Kunden] versendet. [Ggf.: Versandnachweis wird im E-Mail-Programm aufbewahrt.]
 
 ## 4. Rechnungseingang

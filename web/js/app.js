@@ -4,6 +4,7 @@ import * as db from './speicher.js';
 import { eintragBerechnen, kettePruefen, nummernluecken, sha256, eintraegeDesBereichs } from './protokoll.js';
 import { eRechnungLesen, pdfXmlFinden, originalPfad } from './eingang.js';
 import { archivErstellen, archivPruefen } from './archiv.js';
+import { nummerVorschlagen, praefixAufloesen, hatJahrPlatzhalter, jahrPasstNicht, ustIdPruefen, ustIdNormal } from './nummern.js';
 
 // ---------------- Hilfen ----------------
 const $ = (s, el = document) => el.querySelector(s);
@@ -47,7 +48,7 @@ function formSetzen(form, werte) {
 }
 
 // ---------------- Zustand ----------------
-const zustand = { profil: {}, kunden: [], rechnungen: [], eingaenge: [], bereiche: [], bereich: 'standard' };
+const zustand = { profil: {}, kunden: [], rechnungen: [], eingaenge: [], produkte: [], bereiche: [], bereich: 'standard' };
 
 // Einstellungen je Geschäftsbereich: der erste Bereich nutzt die Schlüssel älterer Versionen
 const schl = (name, bereich = zustand.bereich) => (bereich === 'standard' ? name : `${name}:${bereich}`);
@@ -55,7 +56,7 @@ const imBereich = (o, bereich = zustand.bereich) => (o.bereich || 'standard') ==
 const bereichName = (id = zustand.bereich) => zustand.bereiche.find((b) => b.id === id)?.name || 'Hauptbereich';
 const mehrereBereiche = () => zustand.bereiche.length > 1;
 const bereichSlug = () => (zustand.bereich === 'standard' ? '' : `${zustand.bereich}_`);
-const STANDARD_PROFIL = { land: 'DE', steuerfall: 'regulaer', steuersatz: '19', zielTage: '14', naechsteNummer: '1', stellen: '3', praefix: `${new Date().getFullYear()}-` };
+const STANDARD_PROFIL = { land: 'DE', steuerfall: 'regulaer', steuersatz: '19', zielTage: '14', naechsteNummer: '1', stellen: '3', praefix: '{JJJJ}-' };
 
 // Protokoll: Einträge strikt nacheinander anhängen
 let protokollKette = Promise.resolve();
@@ -89,6 +90,7 @@ async function laden() {
   zustand.kunden = (await db.alle('kunden')).sort((a, b) => a.name.localeCompare(b.name, 'de'));
   zustand.rechnungen = (await db.alle('rechnungen')).filter((r) => imBereich(r)).sort((a, b) => (b.datum + b.nummer).localeCompare(a.datum + a.nummer));
   zustand.eingaenge = (await db.alle('eingang')).filter((e) => imBereich(e)).sort((a, b) => b.belegnummer.localeCompare(a.belegnummer));
+  zustand.produkte = ((await db.einstellung(schl('produkte'))) || []).sort((a, b) => a.bezeichnung.localeCompare(b.bezeichnung, 'de'));
 }
 
 // ---------------- Tabs ----------------
@@ -105,14 +107,16 @@ function zeigeTab(name) {
 // ---------------- Rechnung schreiben ----------------
 const formR = $('#form-rechnung');
 
-function nummerVorschlag() {
-  const p = zustand.profil;
-  const n = Math.max(1, Number(p.naechsteNummer) || 1);
-  const stellen = Math.min(8, Math.max(1, Number(p.stellen) || 3));
-  let kandidat, i = n;
-  const vergeben = new Set(zustand.rechnungen.map((r) => r.nummer));
-  do { kandidat = `${p.praefix || ''}${String(i).padStart(stellen, '0')}`; i++; } while (vergeben.has(kandidat));
-  return kandidat;
+// Nächste freie Nummer für ein Rechnungsdatum ({JJJJ} im Präfix wird zum Jahr dieses Datums)
+function nummerVorschlag(datum = formR.datum?.value || heute()) {
+  return nummerVorschlagen(zustand.profil, zustand.rechnungen.map((r) => r.nummer), datum || heute(), heute().slice(0, 4));
+}
+
+// Nummer neu vorschlagen, solange sie nicht von Hand geändert wurde
+function nummerNachziehen() {
+  const v = nummerVorschlag();
+  if (!formR.nummer.value || formR.nummer.value === formR.nummer.dataset.vorschlag) formR.nummer.value = v;
+  formR.nummer.dataset.vorschlag = v;
 }
 
 // Preis für das Eingabefeld: deutsches Komma, mindestens zwei Nachkommastellen
@@ -129,7 +133,7 @@ function positionZeile(p = {}) {
   div.innerHTML = `
     <span class="nr"></span>
     <div class="bez">
-      <input name="bezeichnung" placeholder="Leistung" aria-label="Bezeichnung">
+      <input name="bezeichnung" placeholder="Leistung" aria-label="Bezeichnung" list="produkt-namen">
       <textarea name="beschreibung" rows="1" placeholder="Beschreibung (optional)" aria-label="Beschreibung"></textarea>
     </div>
     <input name="menge" class="zahl" inputmode="decimal" aria-label="Menge">
@@ -146,6 +150,17 @@ function positionZeile(p = {}) {
   if (!['19', '7'].includes(satz)) $('[name=steuersatz]', div).insertAdjacentHTML('beforeend', `<option value="${esc(satz)}">${esc(satz)} %</option>`);
   $('[name=steuersatz]', div).value = satz;
   $('.weg', div).addEventListener('click', () => { div.remove(); nummeriere(); aktualisiere(); });
+  $('[name=bezeichnung]', div).addEventListener('change', (e) => {
+    const pr = zustand.produkte.find((x) => x.bezeichnung === e.target.value.trim());
+    if (!pr) return;
+    $('[name=beschreibung]', div).value = pr.beschreibung || '';
+    $('[name=einheit]', div).value = EINHEITEN[pr.einheit] ? pr.einheit : 'C62';
+    $('[name=einzelpreis]', div).value = preisAnzeige(pr.einzelpreis);
+    const sel = $('[name=steuersatz]', div), satz = String(pr.steuersatz || '19').replace(',', '.').replace(/\.0+$/, '');
+    if (![...sel.options].some((o) => o.value === satz)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(satz)}">${esc(satz)} %</option>`);
+    sel.value = satz;
+    aktualisiere();
+  });
   return div;
 }
 
@@ -217,8 +232,10 @@ async function entwurfSpeichern() {
 
 function formularFuellen(e = {}) {
   const p = zustand.profil;
+  const vorschlag = nummerVorschlag(e.datum || heute());
+  formR.nummer.dataset.vorschlag = vorschlag;
   formSetzen(formR, {
-    nummer: e.nummer || nummerVorschlag(), datum: e.datum || heute(), zielTage: e.zielTage ?? p.zielTage ?? '14',
+    nummer: e.nummer || vorschlag, datum: e.datum || heute(), zielTage: e.zielTage ?? p.zielTage ?? '14',
     leistungsdatum: e.leistungsdatum ?? '', zeitraumVon: e.zeitraumVon ?? '', zeitraumBis: e.zeitraumBis ?? '',
     kaeuferreferenz: e.kaeuferreferenz ?? '', bestellnummer: e.bestellnummer ?? '',
     steuerfall: e.steuerfall || p.steuerfall || 'regulaer', sprache: e.sprache || ((e['k.land'] || 'DE') !== 'DE' ? 'de-en' : 'de'),
@@ -347,8 +364,10 @@ async function rechnungAblegen({ r, xml, L, kundeId, steuerfall }) {
     nummer: eintrag.nummer, typ: eintrag.typ, bezug: eintrag.bezug?.nummer || null, datum: eintrag.datum, kunde: eintrag.kunde,
     brutto: eintrag.brutto, format: eintrag.format, sha256Pdf: eintrag.sha256Pdf, sha256Xml: eintrag.sha256Xml,
   });
-  if (r.nummer === nummerVorschlag()) {
-    zustand.profil.naechsteNummer = String(Number(zustand.profil.naechsteNummer || 1) + 1);
+  if (r.nummer === nummerVorschlag(r.datum)) {
+    const praefix = praefixAufloesen(zustand.profil.praefix, r.datum);
+    zustand.profil.naechsteNummer = String(Number(r.nummer.slice(praefix.length)) + 1);
+    if (hatJahrPlatzhalter(zustand.profil.praefix)) zustand.profil.nummerJahr = r.datum.slice(0, 4);
     await db.setzeEinstellung(schl('profil'), zustand.profil);
   }
   herunterladen(new Blob([pdf], { type: 'application/pdf' }), dateiname(r.nummer, 'pdf'));
@@ -366,6 +385,16 @@ async function erstellen() {
     if (r.datum !== heute() && !confirm(`Das Rechnungsdatum ist der ${datumDe(r.datum)}, nicht heute (${datumDe(heute())}).\n\nAls Rechnungsdatum gilt der Tag der Ausstellung. Die Rechnung wird nach dem Erstellen festgeschrieben und lässt sich nicht mehr ändern.\n\nTrotzdem mit diesem Datum erstellen?`)) {
       formR.datum.focus();
       return;
+    }
+    if (jahrPasstNicht(r.nummer, r.datum) && !confirm(`Die Rechnungsnummer ${r.nummer} nennt ein anderes Jahr als das Rechnungsdatum (${datumDe(r.datum)}).\n\nMit {JJJJ} im Präfix unter „Meine Daten“ passt das Jahr immer automatisch.\n\nTrotzdem mit dieser Nummer erstellen?`)) {
+      formR.nummer.focus();
+      return;
+    }
+    if (r._steuerfall === 'reverse_charge') {
+      const k = zustand.kunden.find((x) => x.id === $('#kunde-auswahl').value);
+      const id = ustIdNormal(r.kaeufer.ustId);
+      const geprueft = k && ustIdNormal(k.ustId) === id && k.viesErgebnis === 'gueltig' && k.viesDatum;
+      if (!geprueft && !confirm(`Für die USt-IdNr. ${id || '(leer)'} ist keine gültige VIES-Prüfung beim Kunden vermerkt.\n\nVor einer Rechnung mit Reverse Charge sollte die Nummer in VIES bestätigt sein. Das geht unter „Kunden“ mit „In VIES prüfen“.\n\nTrotzdem erstellen?`)) return;
     }
     let kundeId = $('#kunde-auswahl').value || null;
     if ($('#kunde-merken').checked) {
@@ -522,7 +551,7 @@ async function listenAktion(aktion, id) {
 
 // ---------------- Storno ----------------
 async function stornieren(original) {
-  const nr = nummerVorschlag();
+  const nr = nummerVorschlag(heute());
   if (!confirm(`Rechnung ${original.nummer} mit einer Stornorechnung aufheben?\n\nDie Stornorechnung bekommt die Nummer ${nr}, wird sofort festgeschrieben und heruntergeladen. Schicken Sie sie Ihrem Kunden.`)) return;
   const d = original.daten;
   const r = {
@@ -638,7 +667,65 @@ function kundeBearbeiten(k) {
   $('#kunde-form-titel').textContent = k ? k.name : 'Neuer Kunde';
   $('#kunde-loeschen').hidden = !k;
   $('#kunde-rechnung').hidden = !k;
+  $('#vies-erfassen').hidden = !(k?.viesDatum);
+  viesAnzeigen(k);
   formK.name.focus();
+}
+
+// ---------------- VIES ----------------
+const VIES_URL = 'https://ec.europa.eu/taxation_customs/vies/#/vat-validation';
+
+function viesAnzeigen(k) {
+  const id = ustIdNormal(formK.ustId.value);
+  const f = id ? ustIdPruefen(id) : null;
+  $('#vies').hidden = !id || id.startsWith('DE');
+  $('#vies-format').textContent = f && !f.ok ? f.text : '';
+  $('#vies-format').classList.toggle('fehlertext', !!(f && !f.ok));
+  const passt = k && ustIdNormal(k.ustId) === id && k.viesDatum;
+  $('#vies-stand').textContent = passt
+    ? `Zuletzt in VIES geprüft am ${datumDe(k.viesDatum)}: ${k.viesErgebnis === 'gueltig' ? 'gültig' : 'ungültig'}${k.viesNummer ? `, Abfragenummer ${k.viesNummer}` : ''}.`
+    : (id && !id.startsWith('DE') ? 'Noch nicht in VIES geprüft.' : '');
+}
+
+async function viesPruefen() {
+  const id = ustIdNormal(formK.ustId.value);
+  const f = ustIdPruefen(id);
+  if (!f.ok) { viesAnzeigen(kundeBearbeitet); meldung(f.text, 6000); return; }
+  formK.ustId.value = id;
+  try { await navigator.clipboard.writeText(f.nummer); } catch { /* Zwischenablage nicht erlaubt */ }
+  window.open(VIES_URL, '_blank', 'noopener');
+  $('#vies-erfassen').hidden = false;
+  if (!formK.viesDatum.value) formK.viesDatum.value = heute();
+  formK.viesErgebnis.focus();
+}
+
+// ---------------- Produkte ----------------
+const formPr = $('#form-produkt');
+let produktBearbeitet = null;
+
+function produkteZeichnen() {
+  $('#produkt-liste').innerHTML = zustand.produkte.map((x) => {
+    const preis = dez(x.einzelpreis);
+    return `<li><button type="button" class="knopf-text" data-produkt="${esc(x.id)}">${esc(x.bezeichnung)}</button>
+      <span class="klein">${typeof preis === 'bigint' ? esc(preisAnzeige(x.einzelpreis)) + ' €' : ''} je ${esc(EINHEITEN[x.einheit] || 'Stück')}, ${esc(x.steuersatz || '19')} %</span></li>`;
+  }).join('');
+  $('#produkte-leer').hidden = zustand.produkte.length > 0;
+  $('#produkt-namen').innerHTML = zustand.produkte.map((x) => `<option value="${esc(x.bezeichnung)}">`).join('');
+}
+
+function produktBearbeiten(x) {
+  produktBearbeitet = x;
+  formPr.hidden = false;
+  formPr.reset();
+  formSetzen(formPr, x ? { ...x, einzelpreis: preisAnzeige(x.einzelpreis) } : { einheit: 'C62', steuersatz: zustand.profil.steuersatz || '19' });
+  $('#produkt-loeschen').hidden = !x;
+  formPr.bezeichnung.focus();
+}
+
+async function produkteSpeichern(liste) {
+  await db.setzeEinstellung(schl('produkte'), liste);
+  await laden();
+  produkteZeichnen();
 }
 
 // ---------------- Meine Daten ----------------
@@ -661,12 +748,15 @@ async function profilUebernehmen() {
   formP.email.toggleAttribute('aria-invalid', !!w.email && !emailGueltig(w.email));
   if (formP.iban.hasAttribute('aria-invalid')) formP.iban.setAttribute('aria-invalid', 'true');
   if (formP.email.hasAttribute('aria-invalid')) formP.email.setAttribute('aria-invalid', 'true');
-  zustand.profil = { ...zustand.profil, ...w, iban: w.iban.replace(/\s/g, '').toUpperCase() };
+  const nummerJahr = w.naechsteNummer !== zustand.profil.naechsteNummer || w.praefix !== zustand.profil.praefix ? heute().slice(0, 4) : zustand.profil.nummerJahr;
+  zustand.profil = { ...zustand.profil, ...w, nummerJahr, iban: w.iban.replace(/\s/g, '').toUpperCase() };
   await db.setzeEinstellung(schl('profil'), zustand.profil);
-  if (!formR.nummer.value || formR.nummer.value === formR.nummer.dataset.vorschlag) {
-    formR.nummer.value = nummerVorschlag();
-    formR.nummer.dataset.vorschlag = formR.nummer.value;
-  }
+  nummerNachziehen();
+  nummerBeispiel();
+}
+
+function nummerBeispiel() {
+  $('#nummer-beispiel').textContent = `Nächste Nummer heute: ${nummerVorschlag(heute())}.`;
 }
 
 let profilTimer;
@@ -1027,9 +1117,15 @@ async function start() {
   profilFuellen();
   const entwurf = await db.einstellung(schl('entwurf'));
   // Ein Entwurf von gestern oder früher bekommt das heutige Rechnungsdatum
-  if (entwurf?.datum && entwurf.datum < heute()) entwurf.datum = heute();
+  if (entwurf?.datum && entwurf.datum < heute()) {
+    // Vorgeschlagene Nummer aus einem anderen Jahr nicht übernehmen
+    if (hatJahrPlatzhalter(zustand.profil.praefix) && entwurf.datum.slice(0, 4) !== heute().slice(0, 4)
+      && entwurf.nummer?.startsWith(praefixAufloesen(zustand.profil.praefix, entwurf.datum))) delete entwurf.nummer;
+    entwurf.datum = heute();
+  }
   formularFuellen(entwurf || {});
-  formR.nummer.dataset.vorschlag = nummerVorschlag();
+  nummerBeispiel();
+  produkteZeichnen();
 
   // Ereignisse
   $$('.tabs button').forEach((b) => b.addEventListener('click', () => zeigeTab(b.dataset.tab)));
@@ -1038,6 +1134,7 @@ async function start() {
     if (l) { e.preventDefault(); zeigeTab(l.dataset.tabLink); }
   });
   formR.addEventListener('input', aktualisiere);
+  formR.datum.addEventListener('change', nummerNachziehen);
   formR.addEventListener('change', aktualisiere);
   $$('input[name=format]').forEach((r) => r.addEventListener('change', () => { $('#pruefliste').innerHTML = ''; entwurfSpeichern(); }));
   $('#position-neu').addEventListener('click', () => {
@@ -1108,8 +1205,13 @@ async function start() {
     const w = formWerte(formK);
     if (!w.name) { meldung('Bitte einen Namen angeben.'); return; }
     if (w.email && !emailGueltig(w.email)) { meldung('Die E-Mail-Adresse ist ungültig.'); return; }
+    w.ustId = ustIdNormal(w.ustId);
     const k = { ...(kundeBearbeitet || { id: db.neueId(), erstellt: new Date().toISOString() }), ...w, land: (w.land || 'DE').toUpperCase() };
+    const vorher = kundeBearbeitet || {};
     await db.speichere('kunden', k);
+    if (k.viesDatum && (k.viesDatum !== vorher.viesDatum || k.viesErgebnis !== vorher.viesErgebnis || k.viesNummer !== vorher.viesNummer || k.ustId !== vorher.ustId)) {
+      await protokollieren('USt-IdNr. geprüft', { kunde: k.name, ustId: k.ustId, ergebnis: k.viesErgebnis || 'nicht angegeben', datum: k.viesDatum, abfragenummer: k.viesNummer || null });
+    }
     await laden(); kundenAuswahlFuellen(); zeichneKunden(); kundeBearbeiten(k);
     meldung('Kunde gespeichert.');
   });
@@ -1118,6 +1220,33 @@ async function start() {
     await db.loesche('kunden', kundeBearbeitet.id);
     await laden(); kundenAuswahlFuellen(); zeichneKunden(); formK.hidden = true;
   });
+  $('#vies-pruefen').addEventListener('click', viesPruefen);
+  formK.ustId.addEventListener('input', () => viesAnzeigen(kundeBearbeitet));
+
+  formPr.einheit.innerHTML = Object.entries(EINHEITEN).map(([c, l]) => `<option value="${c}">${l}</option>`).join('');
+  $('#produkt-neu').addEventListener('click', () => produktBearbeiten(null));
+  $('#produkt-liste').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-produkt]');
+    if (b) produktBearbeiten(zustand.produkte.find((x) => x.id === b.dataset.produkt));
+  });
+  $('#produkt-abbrechen').addEventListener('click', () => { formPr.hidden = true; });
+  formPr.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const w = formWerte(formPr);
+    if (!w.bezeichnung) return;
+    if (w.einzelpreis && typeof dez(w.einzelpreis) !== 'bigint') { meldung('Der Preis ist keine Zahl.'); return; }
+    if (zustand.produkte.some((x) => x.bezeichnung === w.bezeichnung && x.id !== produktBearbeitet?.id)) { meldung('Ein Produkt mit dieser Bezeichnung gibt es schon.'); return; }
+    const x = { ...(produktBearbeitet || { id: db.neueId() }), ...w, steuersatz: String(w.steuersatz || '19').replace(',', '.') };
+    await produkteSpeichern([...zustand.produkte.filter((y) => y.id !== x.id), x]);
+    formPr.hidden = true;
+    meldung('Produkt gespeichert.');
+  });
+  $('#produkt-loeschen').addEventListener('click', async () => {
+    if (!produktBearbeitet || !confirm(`„${produktBearbeitet.bezeichnung}“ aus der Produktliste löschen? Bestehende Rechnungen bleiben unverändert.`)) return;
+    await produkteSpeichern(zustand.produkte.filter((y) => y.id !== produktBearbeitet.id));
+    formPr.hidden = true;
+  });
+
   $('#kunde-rechnung').addEventListener('click', () => {
     if (!kundeBearbeitet) return;
     $('#kunde-auswahl').value = kundeBearbeitet.id;

@@ -207,7 +207,19 @@
           <label class="feld schmal">Land<input name="land" maxlength="2" value="DE"></label>
         </div>
         <label class="feld breit">E-Mail für Rechnungseingang<input name="email" type="email"></label>
-        <label class="feld breit">USt-IdNr.<input name="ustId"></label>
+        <label class="feld breit">USt-IdNr.<input name="ustId" placeholder="mit Ländercode, z. B. ATU12345678"></label>
+        <div class="vies" id="vies">
+          <div class="knopfreihe"><button type="button" class="knopf-zweit" id="vies-pruefen">In VIES prüfen</button><span class="klein" id="vies-format"></span></div>
+          <div id="vies-erfassen" hidden>
+            <p class="klein">VIES ist in einem neuen Fenster geöffnet, die Nummer liegt in der Zwischenablage. Tragen Sie dort auch Ihre eigene USt-IdNr. ein, dann bekommen Sie eine Abfragenummer als Nachweis. Halten Sie das Ergebnis hier fest und speichern Sie den Kunden:</p>
+            <div class="feldreihe">
+              <label class="feld">Ergebnis<select name="viesErgebnis"><option value="">–</option><option value="gueltig">gültig</option><option value="ungueltig">ungültig</option></select></label>
+              <label class="feld">Geprüft am<input name="viesDatum" type="date"></label>
+            </div>
+            <label class="feld breit">Abfragenummer (Consultation Number)<input name="viesNummer"></label>
+          </div>
+          <p class="klein" id="vies-stand"></p>
+        </div>
         <label class="feld breit">Standard-Referenz / Leitweg-ID<input name="kaeuferreferenz"></label>
         <label class="feld breit">Notiz<textarea name="notiz" rows="2"></textarea></label>
         <div class="knopfreihe">
@@ -294,10 +306,11 @@
             <label class="feld schmal">Ziel (Tage)<input name="zielTage" type="number" min="0" value="14"></label>
           </div>
           <div class="feldreihe">
-            <label class="feld">Präfix Rechnungsnummer<input name="praefix" placeholder="z. B. 2027-"></label>
+            <label class="feld">Präfix Rechnungsnummer<input name="praefix" placeholder="z. B. {JJJJ}-"></label>
             <label class="feld schmal">Nächste Nr.<input name="naechsteNummer" type="number" min="1" value="1"></label>
             <label class="feld schmal">Stellen<input name="stellen" type="number" min="1" max="8" value="3"></label>
           </div>
+          <p class="klein">Mit <code>{JJJJ}</code> im Präfix setzt das Werkzeug das Jahr des Rechnungsdatums ein, z. B. wird „{JJJJ}-RS-“ zu 2027-RS-001. Die Zählung beginnt dann in jedem Jahr wieder bei 1. <code>{JJ}</code> steht für die letzten zwei Ziffern des Jahres. <span id="nummer-beispiel"></span></p>
           <label class="feld breit">Standard-Schlusstext<textarea name="schlusstext" rows="2"></textarea></label>
           <div class="logo-zeile">
             <div>
@@ -312,6 +325,26 @@
       </form>
 
       <aside class="spalte-seite">
+        <div class="karte" id="produkte">
+          <div class="karte-kopf"><h2>Produkte und Leistungen</h2><button class="knopf-zweit" id="produkt-neu" type="button">+ Neu</button></div>
+          <p class="klein">Was Sie öfter berechnen, mit Preis und Steuersatz. Beim Schreiben einer Rechnung wählen Sie es im Feld „Leistung“ aus. Gilt für den aktiven Geschäftsbereich.</p>
+          <ul class="produkt-liste" id="produkt-liste"></ul>
+          <p class="leer klein" id="produkte-leer">Noch keine Produkte gespeichert.</p>
+          <form id="form-produkt" hidden autocomplete="off">
+            <label class="feld breit">Bezeichnung<input name="bezeichnung" required></label>
+            <label class="feld breit">Beschreibung<textarea name="beschreibung" rows="2"></textarea></label>
+            <div class="feldreihe">
+              <label class="feld">Einheit<select name="einheit"></select></label>
+              <label class="feld">Preis netto<input name="einzelpreis" inputmode="decimal" placeholder="0,00"></label>
+              <label class="feld schmal">USt. %<input name="steuersatz" value="19"></label>
+            </div>
+            <div class="knopfreihe">
+              <button class="knopf" type="submit">Speichern</button>
+              <button class="knopf-text" type="button" id="produkt-abbrechen">Abbrechen</button>
+              <button class="knopf-text gefahr" type="button" id="produkt-loeschen" hidden>Löschen</button>
+            </div>
+          </form>
+        </div>
         <div class="karte">
           <h2>Geschäftsbereiche</h2>
           <p class="klein">Für getrennte Tätigkeiten mit eigener Steuernummer, z. B. freiberufliche Trainings und gewerblichen Produktverkauf. Jeder Bereich hat eigene Absenderdaten, einen eigenen Nummernkreis, eigene Eingangsrechnungen, ein eigenes Protokoll und eigene Archivpakete. Die Kundenliste ist gemeinsam.</p>
@@ -409,6 +442,7 @@
   </form>
 </dialog>
 <datalist id="kategorien"></datalist>
+<datalist id="produkt-namen"></datalist>
 
 <dialog id="dialog-ansicht" class="dialog breit">
   <form method="dialog">

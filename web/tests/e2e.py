@@ -266,3 +266,81 @@ with sync_playwright() as pw:
     expect(s2.locator("#form-profil [name=name]")).to_have_value("Ohne Speichern GmbH")
     browser.close()
 print("Regression Profil/Sicherung OK")
+
+# Jahr-Platzhalter, Produktliste, VIES-Vermerk
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=sys.argv[3] if len(sys.argv) > 3 else None)
+    s = browser.new_page(accept_downloads=True, viewport={"width": 1280, "height": 1000})
+    neu_fehler = []
+    s.on("pageerror", lambda e: neu_fehler.append(str(e)))
+    dialoge = []
+    s.on("dialog", lambda d: (dialoge.append(d.message), d.accept()))
+    s.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    vies_aufrufe = []
+    s.context.route("https://ec.europa.eu/**", lambda route: (vies_aufrufe.append(route.request.url), route.fulfill(body="VIES")))
+    s.goto(basis + "/index.html")
+    s.wait_for_selector("body[data-bereit]", state="attached")
+    jahr = s.evaluate("String(new Date().getFullYear())")
+    f = s.locator("#form-profil")
+    for name, wert in {"name": "Jahr Test", "strasse": "Weg 1", "plz": "12345", "ort": "Ort",
+                       "email": "a@b.example", "steuernummer": "12/345/67890", "praefix": "{JJJJ}-RS-"}.items():
+        f.locator(f"[name={name}]").fill(wert)
+    f.locator("button[type=submit]").click()
+    expect(s.locator("#nummer-beispiel")).to_contain_text(f"{jahr}-RS-001")
+
+    # Produkt anlegen
+    s.click("#produkt-neu")
+    p = s.locator("#form-produkt")
+    p.locator("[name=bezeichnung]").fill("PSMF Toolkit")
+    p.locator("[name=beschreibung]").fill("Vorlagen und Stresstest")
+    p.locator("[name=einzelpreis]").fill("490,00")
+    p.locator("[name=steuersatz]").fill("19")
+    p.locator("button[type=submit]").click()
+    expect(s.locator("#produkt-liste")).to_contain_text("PSMF Toolkit")
+
+    # Rechnung: Datum im Vorjahr -> Nummer zieht nach; Produkt füllt die Zeile
+    s.click("button[data-tab=rechnung]")
+    r = s.locator("#form-rechnung")
+    expect(r.locator("[name=nummer]")).to_have_value(f"{jahr}-RS-001")
+    vorjahr = str(int(jahr) - 1)
+    r.locator("[name=datum]").fill(f"{vorjahr}-12-30")
+    r.locator("[name=datum]").dispatch_event("change")
+    expect(r.locator("[name=nummer]")).to_have_value(f"{vorjahr}-RS-001")
+    zeile = s.locator("#positionen .position").first
+    zeile.locator("[name=bezeichnung]").fill("PSMF Toolkit")
+    zeile.locator("[name=bezeichnung]").dispatch_event("change")
+    expect(zeile.locator("[name=einzelpreis]")).to_have_value("490,00")
+    expect(zeile.locator("[name=beschreibung]")).to_have_value("Vorlagen und Stresstest")
+    expect(s.locator("#summen")).to_contain_text("583,10 €")
+
+    # Kunde mit USt-IdNr.: Formatfehler, dann VIES-Vermerk und Protokoll
+    s.click("button[data-tab=kunden]")
+    s.click("#kunde-neu")
+    k = s.locator("#form-kunde")
+    k.locator("[name=name]").fill("Wien GmbH")
+    k.locator("[name=land]").fill("AT")
+    k.locator("[name=ustId]").fill("AT13585627")
+    expect(s.locator("#vies-format")).to_contain_text("Format passt nicht")
+    k.locator("[name=ustId]").fill("ATU 135 856 27")
+    with s.context.expect_page() as neues_fenster:
+        s.click("#vies-pruefen")
+    neues_fenster.value.wait_for_load_state()
+    assert vies_aufrufe and "vies" in vies_aufrufe[0], vies_aufrufe
+    assert s.evaluate("navigator.clipboard.readText()") == "U13585627"
+    neues_fenster.value.close()
+    k.locator("[name=viesErgebnis]").select_option("gueltig")
+    k.locator("[name=viesNummer]").fill("WAPIAAAAZ1234")
+    k.locator("button[type=submit]").click()
+    expect(s.locator("#vies-stand")).to_contain_text("gültig, Abfragenummer WAPIAAAAZ1234")
+    kunde = s.evaluate("""() => new Promise((res) => { const q = indexedDB.open('e-rechnung-de'); q.onsuccess = () => {
+        const g = q.result.transaction('kunden').objectStore('kunden').getAll(); g.onsuccess = () => res(g.result); }; })""")
+    assert kunde[0]["ustId"] == "ATU13585627" and kunde[0]["viesErgebnis"] == "gueltig", kunde
+    s.click("button[data-tab=archiv]")
+    s.click("#protokoll-zeigen")
+    expect(s.locator("body")).to_contain_text("USt-IdNr. geprüft")
+    s.screenshot(path=str(ziel / "9_vies_protokoll.png"), full_page=True)
+    browser.close()
+    if neu_fehler:
+        print("Browserfehler:", *neu_fehler, sep="\n  ")
+        sys.exit(1)
+print("Jahr-Platzhalter, Produkte, VIES OK")
